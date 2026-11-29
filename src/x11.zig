@@ -577,16 +577,31 @@ pub fn finishSetup() !void {
     if (conn.status == .quit_requested) return;
     errdefer conn.status = .error_returned;
     if (try conn.canWrite()) conn.sink.writer.flush() catch |e| return conn.teeWriteError(e);
-    while (conn.state != .ready) {
-        const msg_kind = conn.source.readKind() catch |err| switch (err) {
-            error.EndOfStream => {
-                log.err("X11 connection closed before setup was done", .{});
-                return error.X11ConnectionClosed;
-            },
-            error.ReadFailed => return global.i.socket_reader.err.?,
-        };
-        try x11HandleMessage(&conn.source, msg_kind);
-    }
+    while (conn.state != .ready) try readHandleMessage(conn);
+}
+
+fn readHandleMessage(conn: *Connection) !void {
+    readHandleMessageInner(conn) catch |err| switch (err) {
+        error.EndOfStream => |e| return connectionClosed(conn, e),
+        error.ReadFailed => switch (global.i.socket_reader.err.?) {
+            error.ConnectionResetByPeer => |e| return connectionClosed(conn, e),
+            else => |e| return e,
+        },
+        else => |e| return e,
+    };
+}
+fn readHandleMessageInner(conn: *Connection) !void {
+    const msg_kind = try conn.source.readKind();
+    try x11HandleMessage(&conn.source, msg_kind);
+}
+fn connectionClosed(conn: *const Connection, reason: error{ EndOfStream, ConnectionResetByPeer }) error{X11ConnectionClosed}!void {
+    // quitMainLoop shut the socket down
+    if (conn.status == .quit_requested) return;
+    log.err("X11 connection closed by the server{s} ({t})", .{
+        if (conn.state == .setup) " before setup was done" else "",
+        reason,
+    });
+    return error.X11ConnectionClosed;
 }
 pub fn disconnect(thread: zin.ThreadId) void {
     enforceThread(thread);
@@ -1606,18 +1621,7 @@ fn drainSocket() !enum { quit, handled_messages, no_messages } {
     while (true) switch (try pollSocketReader(&global.i.socket_reader, 0)) {
         // the app quit, it gets no more callbacks
         .ready => if (global.conn.?.status == .quit_requested) return .quit else {
-            const msg_kind = global.conn.?.source.readKind() catch |err| {
-                const reason: anyerror = switch (err) {
-                    error.EndOfStream => err,
-                    error.ReadFailed => switch (global.i.socket_reader.err.?) {
-                        error.ConnectionResetByPeer => |e| e,
-                        else => |e| return e,
-                    },
-                };
-                log.err("X11 connection closed by the server ({t})", .{reason});
-                return error.X11ConnectionClosed;
-            };
-            try x11HandleMessage(&global.conn.?.source, msg_kind);
+            try readHandleMessage(&global.conn.?);
             handled_message = true;
         },
         .timeout, .interrupted => return if (handled_message) .handled_messages else .no_messages,

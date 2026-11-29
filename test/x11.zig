@@ -14,7 +14,18 @@ const x11 = zin.platform.x11;
 pub const zin_config: zin.Config = .{
     .ThreadId = enum { main },
     .StaticWindowId = StaticWindowId,
+    .x11_on_unhandled_reply = onUnhandledReply,
 };
+var unhandled_reply: enum { ignore, quit } = .ignore;
+fn onUnhandledReply(flexible: u8, sequence: u16, word_count: u32) error{ ReadFailed, EndOfStream, Protocol }!void {
+    _ = flexible;
+    _ = sequence;
+    _ = word_count;
+    switch (unhandled_reply) {
+        .ignore => {},
+        .quit => zin.quitMainLoop(),
+    }
+}
 pub const std_options: std.Options = .{ .log_level = .warn };
 
 const StaticWindowId = enum {
@@ -294,6 +305,13 @@ const FakeServer = struct {
         server.flush();
     }
 
+    /// Closes the connection with a TCP RST.
+    fn reset(server: *FakeServer) void {
+        const linger: std.posix.linger = .{ .onoff = 1, .linger = 0 };
+        std.posix.setsockopt(server.stream.socket.handle, std.posix.SOL.SOCKET, std.posix.SO.LINGER, std.mem.asBytes(&linger)) catch |err|
+            std.debug.panic("setsockopt failed with {t}", .{err});
+        server.stream.close(server_io);
+    }
     fn close(server: *FakeServer) void {
         server.stream.close(server_io);
         server.listener.deinit(server_io);
@@ -1303,11 +1321,77 @@ fn testConnectionClosed() void {
         zin.x11Disconnect(.main);
         server.listener.deinit(server_io);
     }
+    // in the middle of a message, during setup and after
+    {
+        var server: FakeServer = undefined;
+        connect(&server);
+        _ = server.expectSetupRequests();
+        server.write(&[_]u8{ 1, 0, 1, 0 }); // the start of a reply
+        server.flush();
+        server.stream.close(server_io);
+        expectError(error.X11ConnectionClosed, zin.platform.finishSetup());
+        zin.x11Disconnect(.main);
+        server.listener.deinit(server_io);
+    }
+    {
+        var server: FakeServer = undefined;
+        connectReady(&server, .{});
+        server.write(&[_]u8{ 12, 0 }); // the start of an Expose
+        server.flush();
+        server.stream.close(server_io);
+        expectError(error.X11ConnectionClosed, zin.mainLoop());
+        zin.x11Disconnect(.main);
+        server.listener.deinit(server_io);
+    }
+    // reset during setup, between messages and in the middle of one
+    {
+        var server: FakeServer = undefined;
+        connect(&server);
+        _ = server.expectSetupRequests();
+        server.reset();
+        expectError(error.X11ConnectionClosed, zin.platform.finishSetup());
+        zin.x11Disconnect(.main);
+        server.listener.deinit(server_io);
+    }
+    {
+        var server: FakeServer = undefined;
+        connectReady(&server, .{});
+        server.reset();
+        expectError(error.X11ConnectionClosed, zin.mainLoop());
+        zin.x11Disconnect(.main);
+        server.listener.deinit(server_io);
+    }
+    {
+        var server: FakeServer = undefined;
+        connectReady(&server, .{});
+        server.write(&[_]u8{ 12, 0 }); // the start of an Expose
+        server.flush();
+        server.reset();
+        expectError(error.X11ConnectionClosed, zin.mainLoop());
+        zin.x11Disconnect(.main);
+        server.listener.deinit(server_io);
+    }
     // after quitMainLoop it's not an error
     {
         var server: FakeServer = undefined;
         connectReady(&server, .{});
         zin.quitMainLoop();
+        zin.mainLoop() catch |err| std.debug.panic("mainLoop failed with {t}", .{err});
+        disconnect(&server);
+    }
+    // the app quitting in the middle of a message, which zin can't finish
+    // reading
+    {
+        var server: FakeServer = undefined;
+        connectReady(&server, .{});
+        unhandled_reply = .quit;
+        defer unhandled_reply = .ignore;
+        // a reply that says it has 4000 more bytes than the server sent
+        var header: [32]u8 = @splat(0);
+        header[0] = 1; // Reply
+        std.mem.writeInt(u32, header[4..8], 1000, .little);
+        server.write(&header);
+        server.flush();
         zin.mainLoop() catch |err| std.debug.panic("mainLoop failed with {t}", .{err});
         disconnect(&server);
     }
