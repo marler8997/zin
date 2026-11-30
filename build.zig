@@ -120,6 +120,7 @@ const x11_panic_cases: []const [2][]const u8 = &.{
     .{ "panic-get-client-size-before-created", "getClientSize called before the window's .created callback" },
     .{ "panic-error-after-app-destroy-race", "Unhandled X11 Error" },
     .{ "panic-setup-error-without-reply", "Unhandled X11 Error" },
+    .{ "panic-quit-after-disconnect", "quitMainLoop called while not connected" },
 };
 
 fn addExample(

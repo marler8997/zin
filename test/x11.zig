@@ -1597,6 +1597,7 @@ fn runPanicCase(name: []const u8) void {
         @"panic-get-client-size-before-created",
         @"panic-error-after-app-destroy-race",
         @"panic-setup-error-without-reply",
+        @"panic-quit-after-disconnect",
     };
     const case = std.meta.stringToEnum(Case, name) orelse std.debug.panic("unknown case '{s}'", .{name});
     var server: FakeServer = undefined;
@@ -1664,6 +1665,10 @@ fn runPanicCase(name: []const u8) void {
             zin.staticWindow(.a).show();
         },
         .@"panic-hide-not-created" => zin.staticWindow(.a).hide(),
+        .@"panic-quit-after-disconnect" => {
+            disconnect(&server);
+            zin.quitMainLoop();
+        },
         .@"panic-create-after-destroy" => {
             _ = createAndExpect(&server, .a);
             zin.staticWindow(.a).destroy();

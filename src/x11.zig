@@ -1690,32 +1690,31 @@ fn mainLoopInner() !void {
     }
 }
 pub fn quitMainLoop() void {
-    if (global.conn != null) {
-        switch (global.conn.?.status) {
-            .running => {
-                // the requests the app made before quitting, a failure doesn't matter anymore
-                global.conn.?.sink.writer.flush() catch |err| switch (err) {
-                    error.WriteFailed => {},
-                };
-                global.conn.?.status = .quit_requested;
-            },
-            // doesn't matter anymore
-            .write_failed => global.conn.?.status = .quit_requested,
-            .quit_requested, .error_returned => {},
-        }
-        const reader = &global.i.socket_reader;
-        reader.stream.shutdown(reader.io, .both) catch |err| switch (err) {
-            error.SystemResources,
-            error.NetworkDown,
-            error.Unexpected,
-            error.Canceled,
-            => |e| std.debug.panic("shutdown failed with {s}", .{@errorName(e)}),
-            error.ConnectionResetByPeer,
-            error.SocketUnconnected,
-            error.ConnectionAborted,
-            => {},
-        };
+    if (global.conn == null) @panic("quitMainLoop called while not connected");
+    switch (global.conn.?.status) {
+        .running => {
+            // the requests the app made before quitting, a failure doesn't matter anymore
+            global.conn.?.sink.writer.flush() catch |err| switch (err) {
+                error.WriteFailed => {},
+            };
+            global.conn.?.status = .quit_requested;
+        },
+        // doesn't matter anymore
+        .write_failed => global.conn.?.status = .quit_requested,
+        .quit_requested, .error_returned => {},
     }
+    const reader = &global.i.socket_reader;
+    reader.stream.shutdown(reader.io, .both) catch |err| switch (err) {
+        error.SystemResources,
+        error.NetworkDown,
+        error.Unexpected,
+        error.Canceled,
+        => |e| std.debug.panic("shutdown failed with {s}", .{@errorName(e)}),
+        error.ConnectionResetByPeer,
+        error.SocketUnconnected,
+        error.ConnectionAborted,
+        => {},
+    };
 }
 
 pub fn x11HandleMessage(source: *x11.Source, msg_kind: x11.ServerMsgKind) !void {
