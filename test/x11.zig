@@ -27,7 +27,18 @@ fn onUnhandledReply(flexible: u8, sequence: u16, word_count: u32) error{ ReadFai
         .quit => zin.quitMainLoop(),
     }
 }
-pub const std_options: std.Options = .{ .log_level = .warn };
+pub const std_options: std.Options = .{ .log_level = .warn, .logFn = log };
+/// the errors zin logged, so tests can check normal cases log none
+var error_log_count: usize = 0;
+fn log(
+    comptime level: std.log.Level,
+    comptime scope: @EnumLiteral(),
+    comptime format: []const u8,
+    args: anytype,
+) void {
+    if (level == .err) error_log_count += 1;
+    std.log.defaultLog(level, scope, format, args);
+}
 
 const StaticWindowId = enum {
     /// has every event
@@ -564,20 +575,20 @@ const FakeServer = struct {
             Opcode.GetProperty,
         });
     }
-    /// Replies to the setup requests, with RESOURCE_MANAGER `resources` if
-    /// set, else just Xft.dpi `dpi`.
+    /// Replies to the setup requests.
     fn replySetup(server: *FakeServer, requests: *const [6]Request, opt: struct {
-        dpi: u32 = 96,
         present: bool = true,
-        resources: ?[]const u8 = null,
+        resources: Resources = .{ .dpi = 96 },
         /// the reply says its value is this much longer than it is
         resources_overstated: u32 = 0,
     }) void {
         server.replySetupBeforeKeymap(requests, opt.present);
         server.replyKeymap(requests[3].sequence, 'a', 1);
-        if (opt.resources) |resources| {
-            server.replyResources(requests[5].sequence, resources, opt.resources_overstated);
-        } else server.replyDpi(requests[5].sequence, opt.dpi);
+        switch (opt.resources) {
+            .dpi => |dpi| server.replyDpi(requests[5].sequence, dpi),
+            .database => |database| server.replyResources(requests[5].sequence, database, .{ .overstated = opt.resources_overstated }),
+            .none => server.replyNoResources(requests[5].sequence),
+        }
     }
     fn replySetupBeforeKeymap(server: *FakeServer, requests: *const [6]Request, present: bool) void {
         var body: [24]u8 = @splat(0);
@@ -591,25 +602,41 @@ const FakeServer = struct {
         server.reply(requests[2].sequence, 0, body, &.{});
     }
     /// Replies to a GetProperty RESOURCE_MANAGER with this database.
-    fn replyResources(server: *FakeServer, sequence: u16, value: []const u8, overstated: u32) void {
+    fn replyResources(server: *FakeServer, sequence: u16, value: []const u8, opt: struct {
+        type: u32 = 31, // STRING
+        format: u8 = 8,
+        /// the reply says its value is this much longer than it is
+        overstated: u32 = 0,
+    }) void {
         var header: [32]u8 = @splat(0);
         header[0] = 1; // Reply
-        header[1] = 8; // format
+        header[1] = opt.format;
         std.mem.writeInt(u16, header[2..4], sequence, .little);
         std.mem.writeInt(u32, header[4..8], @intCast(pad4(value.len) / 4), .little);
-        std.mem.writeInt(u32, header[8..12], 31, .little); // STRING
-        std.mem.writeInt(u32, header[16..20], @as(u32, @intCast(value.len)) + overstated, .little);
+        std.mem.writeInt(u32, header[8..12], opt.type, .little);
+        std.mem.writeInt(u32, header[16..20], @as(u32, @intCast(value.len)) + opt.overstated, .little);
         server.write(&header);
         server.write(value);
         const padding = [_]u8{ 0, 0, 0 };
         server.write(padding[0 .. pad4(value.len) - value.len]);
         server.flush();
     }
+    /// Replies to a GetProperty RESOURCE_MANAGER for a root window without it.
+    fn replyNoResources(server: *FakeServer, sequence: u16) void {
+        server.reply(sequence, 0, @splat(0), &.{});
+    }
     /// Replies to a GetProperty RESOURCE_MANAGER with Xft.dpi.
     fn replyDpi(server: *FakeServer, sequence: u16, dpi: u32) void {
         var value_buf: [32]u8 = undefined;
-        server.replyResources(sequence, std.fmt.bufPrint(&value_buf, "Xft.dpi:\t{d}\n", .{dpi}) catch unreachable, 0);
+        server.replyResources(sequence, std.fmt.bufPrint(&value_buf, "Xft.dpi:\t{d}\n", .{dpi}) catch unreachable, .{});
     }
+};
+const Resources = union(enum) {
+    /// a database with just Xft.dpi
+    dpi: u32,
+    database: []const u8,
+    /// no RESOURCE_MANAGER property
+    none,
 };
 const Field = struct {
     offset: usize,
@@ -679,7 +706,7 @@ fn setEnv(name: [*:0]const u16, value: [*:0]const u16) void {
 fn connectReady(server: *FakeServer, opt: struct { dpi: u32 = 96 }) void {
     connect(server);
     const requests = server.expectSetupRequests();
-    server.replySetup(&requests, .{ .dpi = opt.dpi });
+    server.replySetup(&requests, .{ .resources = .{ .dpi = opt.dpi } });
     clientHandle(5);
     std.debug.assert(conn().state == .ready);
 }
@@ -742,7 +769,7 @@ fn testSetupIsPipelined() void {
     server.expectNoRequests();
 
     callback_log.clear();
-    server.replySetup(&setup_requests, .{ .dpi = 192 });
+    server.replySetup(&setup_requests, .{ .resources = .{ .dpi = 192 } });
     clientHandle(5);
     // after every queued request
     callback_log.expect(&.{.{ .created = .a }});
@@ -1009,9 +1036,9 @@ fn repeat(comptime c: u8, comptime n: usize) *const [n]u8 {
     return comptime &@as([n]u8, @splat(c));
 }
 
-/// Connects with this resource database and returns the width zin creates
-/// a 300 point wide window at, 300 at 96 DPI.
-fn widthWithResources(resources: []const u8) u16 {
+/// Connects with these resources and returns the width zin creates a 300
+/// point wide window at, 300 at 96 DPI.
+fn widthWithResources(resources: Resources) u16 {
     var server: FakeServer = undefined;
     connect(&server);
     const setup_requests = server.expectSetupRequests();
@@ -1024,6 +1051,7 @@ fn widthWithResources(resources: []const u8) u16 {
     const width = createAndExpect(&server, .a).int(u16, 16);
     zin.staticWindow(.a).destroy();
     disconnect(&server);
+    callback_log.clear();
     return width;
 }
 
@@ -1041,18 +1069,28 @@ fn testResourceDatabase() void {
         std.debug.assert(w.end == buffer_size - 5);
         w.writeAll("Xft.dpi:\t144\n") catch unreachable;
         while (w.end + "Xcursor.size:\t24\n".len <= buf.len) w.writeAll("Xcursor.size:\t24\n") catch unreachable;
-        expectEq(u16, widthWithResources(w.buffered()), 450);
+        expectEq(u16, widthWithResources(.{ .database = w.buffered() }), 450);
         // and without one
         w.end = 0;
         while (w.end + "Xcursor.size:\t24\n".len <= buf.len) w.writeAll("Xcursor.size:\t24\n") catch unreachable;
-        expectEq(u16, widthWithResources(w.buffered()), 300);
+        expectEq(u16, widthWithResources(.{ .database = w.buffered() }), 300);
+    }
+    // without Xft.dpi it's 96, which isn't an error
+    {
+        const errors = error_log_count;
+        expectEq(u16, widthWithResources(.none), 300);
+        expectEq(u16, widthWithResources(.{ .database = "" }), 300);
+        expectEq(u16, widthWithResources(.{ .database = "Xcursor.size:\t24\n" }), 300);
+        expectEq(usize, error_log_count, errors);
+        expectEq(u16, widthWithResources(.{ .database = "Xft.dpi:\tabc\n" }), 300);
+        expectEq(usize, error_log_count, errors + 1);
     }
     // a reply that says its value is longer than it is
     {
         var server: FakeServer = undefined;
         connect(&server);
         const setup_requests = server.expectSetupRequests();
-        server.replySetup(&setup_requests, .{ .resources = "Xft.dpi:\t144\n", .resources_overstated = 40 });
+        server.replySetup(&setup_requests, .{ .resources = .{ .database = "Xft.dpi:\t144\n" }, .resources_overstated = 40 });
         clientHandle(4);
         const kind = conn().source.readKind() catch |err| std.debug.panic("readKind failed with {t}", .{err});
         expectError(error.Protocol, zin.platform.x11HandleMessage(&conn().source, kind));
@@ -1090,7 +1128,7 @@ fn testResourceDatabase() void {
         .{ "Xft.dpi:\t1e40\n", 300 },
     };
     for (cases) |case| {
-        const width = widthWithResources(case[0]);
+        const width = widthWithResources(.{ .database = case[0] });
         if (width != case[1]) std.debug.panic("resources '{s}': expected width {} but got {}", .{ case[0], case[1], width });
     }
 }
@@ -1181,19 +1219,36 @@ fn testClose() void {
 fn testDpiChange() void {
     var server: FakeServer = undefined;
     connectReady(&server, .{});
-    const create = createAndExpect(&server, .a);
+    _ = createAndExpect(&server, .a);
     _ = createAndExpect(&server, .b);
-    callback_log.clear();
-    server.propertyNotifyResourceManager(create.sequence);
-    clientHandle(1);
-    clientFlush();
-    const get = server.expectRequests(&.{Opcode.GetProperty})[0];
-    server.replyDpi(get.sequence, 192);
-    clientHandle(1);
+
+    changeResources(&server, .{ .dpi = 192 }, .{});
+    callback_log.expect(&.{.{ .dpi_change = .a }});
+    // without Xft.dpi, back to 96
+    changeResources(&server, .{ .database = "Xcursor.size:\t24\n" }, .{});
+    callback_log.expect(&.{.{ .dpi_change = .a }});
+    expectEq(f32, conn().state.ready.dpi_scale.val, 1);
+    changeResources(&server, .{ .dpi = 192 }, .{});
+    callback_log.expect(&.{.{ .dpi_change = .a }});
+    // without RESOURCE_MANAGER too
+    changeResources(&server, .none, .{});
+    callback_log.expect(&.{.{ .dpi_change = .a }});
+    expectEq(f32, conn().state.ready.dpi_scale.val, 1);
+    changeResources(&server, .{ .dpi = 192 }, .{});
     callback_log.expect(&.{.{ .dpi_change = .a }});
 
+    // resources zin can't use keep the DPI
+    const errors = error_log_count;
+    // another type, empty so only the type is wrong
+    changeResources(&server, .{ .database = "" }, .{ .type = 0x123 });
+    callback_log.expect(&.{});
+    changeResources(&server, .{ .database = "" }, .{ .format = 32 });
+    callback_log.expect(&.{});
+    expectEq(usize, error_log_count, errors + 2);
+    expectEq(f32, conn().state.ready.dpi_scale.val, 2);
+
     // a failed GetProperty
-    server.propertyNotifyResourceManager(get.sequence);
+    server.propertyNotifyResourceManager(server.sequence);
     clientHandle(1);
     clientFlush();
     const failed = server.expectRequests(&.{Opcode.GetProperty})[0];
@@ -1203,6 +1258,29 @@ fn testDpiChange() void {
     zin.staticWindow(.a).destroy();
     zin.staticWindow(.b).destroy();
     disconnect(&server);
+}
+
+/// Tells zin RESOURCE_MANAGER changed and replies to the GetProperty it sends.
+fn changeResources(server: *FakeServer, resources: Resources, opt: struct {
+    type: u32 = 31, // STRING
+    format: u8 = 8,
+}) void {
+    callback_log.clear();
+    server.propertyNotifyResourceManager(server.sequence);
+    clientHandle(1);
+    clientFlush();
+    const get = server.expectRequests(&.{Opcode.GetProperty})[0];
+    // the whole property, so Xft.dpi can be anywhere in it
+    expectEq(u32, get.int(u32, 20), std.math.maxInt(u32));
+    switch (resources) {
+        .dpi => |dpi| server.replyDpi(get.sequence, dpi),
+        .database => |database| server.replyResources(get.sequence, database, .{
+            .type = opt.type,
+            .format = opt.format,
+        }),
+        .none => server.replyNoResources(get.sequence),
+    }
+    clientHandle(1);
 }
 
 /// Present tells zin when the frame it presented is done and its pixmap is

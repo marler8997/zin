@@ -638,10 +638,10 @@ const XftDpiIndex = std.math.IntFittingRange(0, max_xft_dpi_line_len);
 
 const XftDpiResult = union(enum) {
     ok: f32,
+    not_found,
     err: XftDpiError,
 };
 const XftDpiError = union(enum) {
-    not_found,
     /// the line didn't fit in the line buffer, this is its start
     too_long: XftDpiText,
     not_a_number: XftDpiText,
@@ -656,7 +656,6 @@ const XftDpiError = union(enum) {
         line_buf: []const u8,
         pub fn format(f: Fmt, writer: *std.Io.Writer) error{WriteFailed}!void {
             switch (f.err) {
-                .not_found => try writer.writeAll("not found"),
                 .too_long => |text| try writer.print(
                     "its line is longer than {} bytes: '{f}...'",
                     .{ max_xft_dpi_line_len, std.zig.fmtString(f.line_buf[text.start..text.limit]) },
@@ -704,7 +703,7 @@ fn readXftDpi(
     }
     // the last line may not end with a newline
     if (line_len > 0) if (parseXftDpiLine(line_buf[0..line_len], line_overflow)) |result| return result;
-    return .{ .err = .not_found };
+    return .not_found;
 }
 
 /// null if it isn't the Xft.dpi line, `overflow` means it didn't fit in `line`
@@ -721,17 +720,18 @@ fn parseXftDpiLine(line: []const u8, overflow: bool) ?XftDpiResult {
 }
 
 /// Reads the whole GetProperty reply for RESOURCE_MANAGER and parses Xft.dpi
-/// from it. Returns the DPI scale factor, or null if Xft.dpi was not
-/// found/parseable.
+/// from it. Returns the DPI scale factor, 1 (96 DPI) without Xft.dpi, or null
+/// if its value can't be used.
 fn readDpiFromPropertyReply(source: *x11.Source, value_format: u8) error{ ReadFailed, EndOfStream, Protocol }!?f32 {
     const prop_header = try source.read3Header(.GetProperty);
-    const result: ?f32 = blk: {
-        if (value_format != 8) {
-            log.err("Xft.dpi unexpected format {}", .{value_format});
-            break :blk null;
+    const maybe_dpi: ?f32 = blk: {
+        // the property doesn't exist, e.g. nothing ran xrdb
+        if (value_format == 0) {
+            log.debug("no RESOURCE_MANAGER, using 96 DPI", .{});
+            break :blk 96;
         }
-        if (prop_header.value_size_in_format_units == 0) {
-            log.err("Xft.dpi value size is 0", .{});
+        if (prop_header.type != .STRING or value_format != 8) {
+            log.err("RESOURCE_MANAGER has type {} format {} instead of STRING format 8", .{ @backingInt(prop_header.type), value_format });
             break :blk null;
         }
         if (prop_header.value_size_in_format_units > source.replyRemainingSize()) {
@@ -742,19 +742,23 @@ fn readDpiFromPropertyReply(source: *x11.Source, value_format: u8) error{ ReadFa
             return error.Protocol;
         }
         var line_buf: [max_xft_dpi_line_len]u8 = undefined;
-        const xft_dpi = switch (try readXftDpi(source, prop_header.value_size_in_format_units, &line_buf)) {
-            .ok => |dpi| dpi,
+        switch (try readXftDpi(source, prop_header.value_size_in_format_units, &line_buf)) {
+            .ok => |dpi| break :blk dpi,
+            .not_found => {
+                log.debug("no Xft.dpi in RESOURCE_MANAGER, using 96 DPI", .{});
+                break :blk 96;
+            },
             .err => |err| {
                 log.err("can't use Xft.dpi from RESOURCE_MANAGER: {f}", .{err.fmt(&line_buf)});
                 break :blk null;
             },
-        };
-        const scale = xft_dpi / 96.0;
-        log.debug("Xft.dpi={d:.2} scale={d:.2}", .{ xft_dpi, scale });
-        break :blk scale;
+        }
     };
     try source.discardRemaining();
-    return result;
+    const dpi = maybe_dpi orelse return null;
+    const scale = dpi / 96.0;
+    log.debug("DPI={d:.2} scale={d:.2}", .{ dpi, scale });
+    return scale;
 }
 
 fn sendDpiGetProperty(sink: *x11.RequestSink) error{WriteFailed}!u16 {
@@ -762,7 +766,8 @@ fn sendDpiGetProperty(sink: *x11.RequestSink) error{WriteFailed}!u16 {
         .property = .RESOURCE_MANAGER,
         .type = .STRING,
         .offset = 0,
-        .len = 1024 * 1024, // up to 4MB
+        // all of it, readXftDpi reads it a line at a time
+        .len = std.math.maxInt(u32),
         .delete = false,
     });
     return sink.sequence;
