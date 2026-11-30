@@ -272,8 +272,8 @@ pub fn connect(thread: zin.ThreadId, io: std.Io, environ: std.process.Environ, o
         const address, const initial_stream = x11.connect(io, &host) catch |err| {
             return out_err.set(.{ .connect_error = err });
         };
-        errdefer x11.disconnect(io, initial_stream);
         log.info("connected to {f}", .{address});
+        // takes ownership of initial_stream
         break :blk x11.draft.authenticate(
             io,
             .init(environ),

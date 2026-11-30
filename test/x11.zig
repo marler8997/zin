@@ -251,8 +251,7 @@ const FakeServer = struct {
         return .{ .listener = listener, .display_num = port - 6000, .poll_handle = .init() };
     }
 
-    /// Accepts zin's connection and answers its setup request.
-    fn acceptThread(server: *FakeServer) void {
+    fn acceptSetupRequest(server: *FakeServer) void {
         server.stream = server.listener.accept(server_io) catch |err| std.debug.panic("accept failed with {t}", .{err});
         server.writer = server.stream.writer(server_io, &server.write_buffer);
         var setup_request: [12]u8 = undefined;
@@ -261,6 +260,26 @@ const FakeServer = struct {
         const auth_data_len = std.mem.readInt(u16, setup_request[8..10], .little);
         var auth: [512]u8 = undefined;
         server.readExact(auth[0 .. pad4(auth_name_len) + pad4(auth_data_len)]);
+    }
+    /// Accepts zin's connection and refuses it, as Xorg does a client
+    /// that isn't authorized.
+    fn rejectThread(server: *FakeServer) void {
+        server.acceptSetupRequest();
+        const reason = "No protocol specified";
+        var header: [8]u8 = undefined;
+        header[0] = 0; // Failed
+        header[1] = reason.len;
+        std.mem.writeInt(u16, header[2..4], 11, .little);
+        std.mem.writeInt(u16, header[4..6], 0, .little);
+        std.mem.writeInt(u16, header[6..8], @intCast(pad4(reason.len) / 4), .little);
+        server.write(&header);
+        server.write(reason);
+        server.write(&@as([pad4(reason.len) - reason.len]u8, @splat(0)));
+        server.flush();
+    }
+    /// Accepts zin's connection and answers its setup request.
+    fn acceptThread(server: *FakeServer) void {
+        server.acceptSetupRequest();
 
         const words = (@sizeOf(x11.Setup) - 8 + @sizeOf(x11.ScreenHeader) + @sizeOf(x11.ScreenDepth) + @sizeOf(x11.VisualType)) / 4;
         const setup: x11.Setup = .{
@@ -632,6 +651,10 @@ fn connect(server: *FakeServer) void {
     server.* = .listen();
     const thread = std.Thread.spawn(.{}, FakeServer.acceptThread, .{server}) catch @panic("spawn failed");
     var err: zin.X11ConnectError = undefined;
+    connectTo(server, &err) catch std.debug.panic("connect failed: {f}", .{err});
+    thread.join();
+}
+fn connectTo(server: *const FakeServer, err: *zin.X11ConnectError) error{X11Connect}!void {
     if (builtin.os.tag == .windows) {
         // zigx reads these from the process environment on Windows
         var display: [32:0]u16 = undefined;
@@ -641,14 +664,13 @@ fn connect(server: *FakeServer) void {
         display[display_utf8.len] = 0;
         setEnv(std.unicode.wtf8ToWtf16LeStringLiteral("DISPLAY"), &display);
         setEnv(std.unicode.wtf8ToWtf16LeStringLiteral("XAUTHORITY"), std.unicode.wtf8ToWtf16LeStringLiteral("/nonexistent"));
-        zin.x11Connect(.main, io, .{ .block = .global }, &err) catch std.debug.panic("connect failed: {f}", .{err});
+        return zin.x11Connect(.main, io, .{ .block = .global }, err);
     } else {
         var display_buf: [64]u8 = undefined;
         const display = std.fmt.bufPrintSentinel(&display_buf, "DISPLAY=127.0.0.1:{}", .{server.display_num}, 0) catch unreachable;
         var env = [_:null]?[*:0]const u8{ display.ptr, "XAUTHORITY=/nonexistent" };
-        zin.x11Connect(.main, io, .{ .block = .{ .slice = &env } }, &err) catch std.debug.panic("connect failed: {f}", .{err});
+        return zin.x11Connect(.main, io, .{ .block = .{ .slice = &env } }, err);
     }
-    thread.join();
 }
 fn setEnv(name: [*:0]const u16, value: [*:0]const u16) void {
     if (0 == win32.SetEnvironmentVariableW(name, value)) std.debug.panic("SetEnvironmentVariable failed with {t}", .{win32.GetLastError()});
@@ -1374,6 +1396,19 @@ fn testUnselectedEventsAreIgnored() void {
     disconnect(&server);
 }
 
+/// zigx closes the stream when the server refuses the connection, zin
+/// mustn't close it again.
+fn testConnectRefused() void {
+    var server: FakeServer = .listen();
+    const thread = std.Thread.spawn(.{}, FakeServer.rejectThread, .{&server}) catch @panic("spawn failed");
+    var err: zin.X11ConnectError = undefined;
+    if (connectTo(&server, &err)) |_| @panic("connect succeeded") else |e| switch (e) {
+        error.X11Connect => if (err != .cant_authenticate) std.debug.panic("connect failed with {f}", .{err}),
+    }
+    thread.join();
+    server.close();
+}
+
 fn testConnectionClosed() void {
     // during setup
     {
@@ -1880,6 +1915,7 @@ pub fn main(init: std.process.Init.Minimal) void {
         .{ "app destroy is reported", testAppDestroyIsReported, .{} },
         .{ "events for unknown windows are ignored", testEventsForUnknownWindowsAreIgnored, .{} },
         .{ "unselected events are ignored", testUnselectedEventsAreIgnored, .{} },
+        .{ "connect refused", testConnectRefused, .{} },
         .{ "connection closed", testConnectionClosed, .{} },
         .{ "setup errors", testSetupErrors, .{} },
         .{ "setup out of order", testSetupOutOfOrder, .{} },
