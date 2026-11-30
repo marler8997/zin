@@ -1252,6 +1252,36 @@ fn testStructureEventsFromOtherWindows() void {
     disconnect(&server);
 }
 
+/// Any client can send any event with SendEvent. Only the server's
+/// structure and mapping events are about zin's windows and keymap.
+fn testSentEventsAreIgnored() void {
+    var server: FakeServer = undefined;
+    connectReady(&server, .{});
+    const create = createAndExpect(&server, .a);
+    const size = zin.staticWindow(.a).getClientSize();
+    callback_log.clear();
+    const send_event_bit = 0x80;
+    const a: Field = .{ .offset = 4, .value = .{ .u32 = windowXid(.a) } };
+    const a_window: Field = .{ .offset = 8, .value = .{ .u32 = windowXid(.a) } };
+    server.event(17 | send_event_bit, create.sequence, &.{ a, a_window }); // DestroyNotify
+    server.event(22 | send_event_bit, create.sequence, &.{ a, a_window }); // ConfigureNotify with a 0 size
+    // MappingNotify for the keyboard, then with a request the protocol doesn't define
+    server.event(34 | send_event_bit, create.sequence, &.{.{ .offset = 4, .value = .{ .u8 = 1 } }});
+    server.event(34 | send_event_bit, create.sequence, &.{.{ .offset = 4, .value = .{ .u8 = 3 } }});
+    clientHandle(4);
+    clientUpdate();
+    callback_log.expect(&.{});
+    expectSize(zin.staticWindow(.a).getClientSize(), size);
+    clientFlush();
+    server.expectNoRequests();
+    // still a's window
+    server.keyPress(create.sequence, windowXid(.a));
+    clientHandle(1);
+    callback_log.expect(&.{.{ .key = .a }});
+    zin.staticWindow(.a).destroy();
+    disconnect(&server);
+}
+
 /// zin writes nothing once the app quit or a write failed, and the app's
 /// create gets the write failure.
 fn testNoWritesAfterQuitOrWriteFailure() void {
@@ -1908,6 +1938,7 @@ pub fn main(init: std.process.Init.Minimal) void {
         .{ "dpi change", testDpiChange, .{} },
         .{ "present next frame", testPresentNextFrame, .{} },
         .{ "structure events from other windows", testStructureEventsFromOtherWindows, .{} },
+        .{ "sent events are ignored", testSentEventsAreIgnored, .{} },
         .{ "destroy while drawing", testDestroyWhileDrawing, .{} },
         .{ "hide", testHide, .{} },
         .{ "no writes after quit or a write failure", testNoWritesAfterQuitOrWriteFailure, .{} },

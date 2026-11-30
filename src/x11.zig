@@ -2021,7 +2021,10 @@ pub fn x11HandleMessage(source: *x11.Source, msg_kind: x11.ServerMsgKind) !void 
             global.static_window_states[@backingInt(w)].created.damaged = true;
         },
         .MappingNotify => {
+            const send_event = source.sendEvent();
             const event = try readEvent(source, .MappingNotify);
+            // only the server's says the keymap changed
+            if (send_event) return;
             switch (event.request) {
                 .keyboard => if (support_key_events) {
                     const conn = &global.conn.?;
@@ -2072,7 +2075,10 @@ pub fn x11HandleMessage(source: *x11.Source, msg_kind: x11.ServerMsgKind) !void 
             try source.discardRemaining();
         },
         .DestroyNotify => {
+            const send_event = source.sendEvent();
             const event = try readEvent(source, .DestroyNotify);
+            // only the server's says the window is gone
+            if (send_event) return;
             // from StructureNotify on another window, e.g. one the app selected itself
             if (event.event != event.window) return;
             // the app's own destroys are filtered out here, the window is destroyed already
@@ -2092,7 +2098,11 @@ pub fn x11HandleMessage(source: *x11.Source, msg_kind: x11.ServerMsgKind) !void 
             } else log.debug("ignoring X11 ClientMessage type={} format={}", .{ @backingInt(event.type), event.format });
         },
         .ConfigureNotify => {
+            const send_event = source.sendEvent();
             const event = try readEvent(source, .ConfigureNotify);
+            // a window manager sends one when it moves the window (ICCCM
+            // 4.1.5) and zin only uses the size, which the server's has
+            if (send_event) return;
             if (event.event != event.window) return;
             const w = eventWindow(event.window) orelse return;
             const created = &global.static_window_states[@backingInt(w)].created;
