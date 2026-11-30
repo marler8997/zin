@@ -1257,13 +1257,19 @@ fn testSignalWhileWaiting() void {
         .flags = std.posix.SA.SIGINFO,
     };
     std.posix.sigaction(.USR1, &act, null);
-    const main_tid = std.os.linux.gettid();
+    // the Linux test doesn't link libc
+    const ThreadHandle = if (builtin.os.tag == .linux) std.os.linux.pid_t else std.c.pthread_t;
+    const main_thread: ThreadHandle = if (builtin.os.tag == .linux) std.os.linux.gettid() else std.c.pthread_self();
     const thread = std.Thread.spawn(.{}, struct {
-        fn f(tid: std.os.linux.pid_t) void {
+        fn f(target: ThreadHandle) void {
             std.Io.sleep(io, .fromMilliseconds(50), .awake) catch {};
-            _ = std.os.linux.tgkill(std.os.linux.getpid(), tid, .USR1);
+            if (builtin.os.tag == .linux) {
+                _ = std.os.linux.tgkill(std.os.linux.getpid(), target, .USR1);
+            } else {
+                _ = std.c.pthread_kill(target, .USR1);
+            }
         }
-    }.f, .{main_tid}) catch @panic("spawn failed");
+    }.f, .{main_thread}) catch @panic("spawn failed");
     zin.staticWindow(.a).startTimerMillis({}, 200);
     on_timer_a = struct {
         fn f() void {

@@ -1555,11 +1555,7 @@ fn pollSocketReader(socket_reader: *std.Io.net.Stream.Reader, timeout_nanos: ?u6
             .revents = 0,
         },
     };
-    const timeout_ts: std.posix.timespec = if (timeout_nanos) |t| .{
-        .sec = @intCast(@divTrunc(t, std.time.ns_per_s)),
-        .nsec = @intCast(t % std.time.ns_per_s),
-    } else undefined;
-    const count = std.posix.ppoll(&poll_fds, if (timeout_nanos != null) &timeout_ts else null, null) catch |err| switch (err) {
+    const count = poll(&poll_fds, timeout_nanos) catch |err| switch (err) {
         // a signal handler ran, the caller checks its timers again
         error.SignalInterrupt => return .interrupted,
         else => |e| return e,
@@ -1569,6 +1565,32 @@ fn pollSocketReader(socket_reader: *std.Io.net.Stream.Reader, timeout_nanos: ?u6
         1 => .ready,
         else => unreachable,
     };
+}
+
+/// ppoll on Linux for nanosecond timeouts. macOS doesn't have it, so poll
+/// elsewhere, rounded up to milliseconds so a timer is due when it times out.
+/// Unlike std.posix.poll, which retries, a signal returns SignalInterrupt.
+fn poll(fds: []std.posix.pollfd, timeout_nanos: ?u64) std.posix.PPollError!usize {
+    if (builtin.os.tag == .linux) {
+        const timeout_ts: std.posix.timespec = if (timeout_nanos) |t| .{
+            .sec = @intCast(@divTrunc(t, std.time.ns_per_s)),
+            .nsec = @intCast(t % std.time.ns_per_s),
+        } else undefined;
+        return std.posix.ppoll(fds, if (timeout_nanos != null) &timeout_ts else null, null);
+    }
+    const timeout_ms: i32 = if (timeout_nanos) |t|
+        std.math.cast(i32, t / std.time.ns_per_ms + @intFromBool(t % std.time.ns_per_ms != 0)) orelse std.math.maxInt(i32)
+    else
+        -1;
+    const fds_count = std.math.cast(std.posix.nfds_t, fds.len) orelse return error.SystemResources;
+    const rc = std.posix.system.poll(fds.ptr, fds_count, timeout_ms);
+    switch (std.posix.errno(rc)) {
+        .SUCCESS => return @intCast(rc),
+        .INTR => return error.SignalInterrupt,
+        .NOMEM => return error.SystemResources,
+        .FAULT, .INVAL => unreachable,
+        else => |e| return std.posix.unexpectedErrno(e),
+    }
 }
 
 const Timeout = union(enum) {
