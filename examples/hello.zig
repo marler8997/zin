@@ -120,9 +120,9 @@ pub fn main(init: std.process.Init.Minimal) !void {
     zin.staticWindow(.testWin32).registerClass(test_win32_class, .{
         .win32_icon_large = icons.large,
         .win32_icon_small = icons.small,
-        .win32_wndproc = switch (builtin.os.tag) {
-            .windows => &testWin32Wndproc,
-            else => {},
+        .win32_wndproc = switch (zin.platform_kind) {
+            .win32 => &testWin32Wndproc,
+            .x11, .macos => {},
         },
     });
     defer zin.staticWindow(.testWin32).unregisterClass();

@@ -10,6 +10,7 @@ const builtin = @import("builtin");
 const std = @import("std");
 const zin = @import("zin");
 const x11 = zin.platform.x11;
+const win32 = zin.platform.win32;
 
 pub const zin_config: zin.Config = .{
     .ThreadId = enum { main },
@@ -214,9 +215,23 @@ const Request = struct {
     }
 };
 
+/// Whether `handle` has data within timeout_ms.
+fn socketReadable(poll_handle: zin.platform.PollHandle, handle: std.Io.net.Socket.Handle, timeout_ms: i32) bool {
+    while (true) switch (zin.platform.poll(poll_handle, handle, @as(u64, @intCast(timeout_ms)) * std.time.ns_per_ms) catch |err| std.debug.panic("poll failed with {t}", .{err})) {
+        .ready => return true,
+        .timeout => return false,
+        .interrupted => {},
+    };
+}
+fn socketRead(stream: *const std.Io.net.Stream, buf: []u8) usize {
+    var bufs = [_][]u8{buf};
+    return stream.read(server_io, &bufs) catch |err| std.debug.panic("read failed with {t}", .{err});
+}
+
 const FakeServer = struct {
     listener: std.Io.net.Server,
     display_num: u16,
+    poll_handle: zin.platform.PollHandle,
     stream: std.Io.net.Stream = undefined,
     write_buffer: [4096]u8 = undefined,
     writer: std.Io.net.Stream.Writer = undefined,
@@ -226,15 +241,14 @@ const FakeServer = struct {
     sequence: u16 = 0,
 
     fn listen() FakeServer {
-        for (100..400) |display_num| {
-            const address = std.Io.net.IpAddress.parseIp4("127.0.0.1", @intCast(6000 + display_num)) catch unreachable;
-            const listener = address.listen(server_io, .{}) catch |err| switch (err) {
-                error.AddressInUse => continue,
-                else => |e| std.debug.panic("listen failed with {t}", .{e}),
-            };
-            return .{ .listener = listener, .display_num = @intCast(display_num) };
-        }
-        @panic("no free X display port");
+        // Port 0 lets the OS pick a free port. The tests run in parallel and
+        // std's Windows listen allows reusing an address, so trying ports in
+        // turn can give two servers the same one.
+        const address = std.Io.net.IpAddress.parseIp4("127.0.0.1", 0) catch unreachable;
+        const listener = address.listen(server_io, .{}) catch |err| std.debug.panic("listen failed with {t}", .{err});
+        const port = listener.socket.address.getPort();
+        if (port < 6000) std.debug.panic("listening on port {}, X displays start at 6000", .{port});
+        return .{ .listener = listener, .display_num = port - 6000, .poll_handle = .init() };
     }
 
     /// Accepts zin's connection and answers its setup request.
@@ -307,30 +321,44 @@ const FakeServer = struct {
 
     /// Closes the connection with a TCP RST.
     fn reset(server: *FakeServer) void {
-        const linger: std.posix.linger = .{ .onoff = 1, .linger = 0 };
-        std.posix.setsockopt(server.stream.socket.handle, std.posix.SOL.SOCKET, std.posix.SO.LINGER, std.mem.asBytes(&linger)) catch |err|
-            std.debug.panic("setsockopt failed with {t}", .{err});
+        const handle = server.stream.socket.handle;
+        if (builtin.os.tag == .windows) {
+            // std's sockets are AFD endpoints, what Winsock does for SO_LINGER 0
+            const windows = std.os.windows;
+            const info: windows.AFD.PARTIAL_DISCONNECT_INFO = .{ .DisconnectMode = .{ .ABORTIVE = true }, .Timeout = -1 };
+            var iosb: windows.IO_STATUS_BLOCK = undefined;
+            const status = windows.ntdll.NtDeviceIoControlFile(handle, null, null, null, &iosb, windows.IOCTL.AFD.PARTIAL_DISCONNECT, &info, @sizeOf(@TypeOf(info)), null, 0);
+            if (status != .SUCCESS) std.debug.panic("abortive disconnect failed with {t}", .{status});
+        } else {
+            const linger: std.posix.linger = .{ .onoff = 1, .linger = 0 };
+            std.posix.setsockopt(handle, std.posix.SOL.SOCKET, std.posix.SO.LINGER, std.mem.asBytes(&linger)) catch |err|
+                std.debug.panic("setsockopt failed with {t}", .{err});
+        }
         server.stream.close(server_io);
     }
     fn close(server: *FakeServer) void {
         server.stream.close(server_io);
+        server.closeListener();
+    }
+    /// For a server whose connection is already closed.
+    fn closeListener(server: *FakeServer) void {
         server.listener.deinit(server_io);
+        server.poll_handle.deinit();
     }
 
     fn readExact(server: *FakeServer, buf: []u8) void {
         var off: usize = 0;
         while (off < buf.len) {
-            const n = std.posix.read(server.stream.socket.handle, buf[off..]) catch |err| std.debug.panic("read failed with {t}", .{err});
+            const n = socketRead(&server.stream, buf[off..]);
             if (n == 0) @panic("zin closed the connection");
             off += n;
         }
     }
     /// Reads what's available within timeout_ms, returns false if nothing was.
     fn readSome(server: *FakeServer, timeout_ms: i32) bool {
-        var fds = [_]std.posix.pollfd{.{ .fd = server.stream.socket.handle, .events = std.posix.POLL.IN, .revents = 0 }};
-        if (0 == (std.posix.poll(&fds, timeout_ms) catch |err| std.debug.panic("poll failed with {t}", .{err}))) return false;
+        if (!socketReadable(server.poll_handle, server.stream.socket.handle, timeout_ms)) return false;
         if (server.in_len == server.in.len) @panic("fake server input buffer is full");
-        const n = std.posix.read(server.stream.socket.handle, server.in[server.in_len..]) catch |err| std.debug.panic("read failed with {t}", .{err});
+        const n = socketRead(&server.stream, server.in[server.in_len..]);
         if (n == 0) @panic("zin closed the connection");
         server.in_len += n;
         return true;
@@ -603,12 +631,27 @@ fn clientUpdateCount() usize {
 fn connect(server: *FakeServer) void {
     server.* = .listen();
     const thread = std.Thread.spawn(.{}, FakeServer.acceptThread, .{server}) catch @panic("spawn failed");
-    var display_buf: [64]u8 = undefined;
-    const display = std.fmt.bufPrintSentinel(&display_buf, "DISPLAY=127.0.0.1:{}", .{server.display_num}, 0) catch unreachable;
-    var env = [_:null]?[*:0]const u8{ display.ptr, "XAUTHORITY=/nonexistent" };
     var err: zin.X11ConnectError = undefined;
-    zin.x11Connect(.main, io, .{ .block = .{ .slice = &env } }, &err) catch std.debug.panic("connect failed: {f}", .{err});
+    if (builtin.os.tag == .windows) {
+        // zigx reads these from the process environment on Windows
+        var display: [32:0]u16 = undefined;
+        var display_buf: [32]u8 = undefined;
+        const display_utf8 = std.fmt.bufPrint(&display_buf, "127.0.0.1:{}", .{server.display_num}) catch unreachable;
+        for (display_utf8, 0..) |c, i| display[i] = c;
+        display[display_utf8.len] = 0;
+        setEnv(std.unicode.wtf8ToWtf16LeStringLiteral("DISPLAY"), &display);
+        setEnv(std.unicode.wtf8ToWtf16LeStringLiteral("XAUTHORITY"), std.unicode.wtf8ToWtf16LeStringLiteral("/nonexistent"));
+        zin.x11Connect(.main, io, .{ .block = .global }, &err) catch std.debug.panic("connect failed: {f}", .{err});
+    } else {
+        var display_buf: [64]u8 = undefined;
+        const display = std.fmt.bufPrintSentinel(&display_buf, "DISPLAY=127.0.0.1:{}", .{server.display_num}, 0) catch unreachable;
+        var env = [_:null]?[*:0]const u8{ display.ptr, "XAUTHORITY=/nonexistent" };
+        zin.x11Connect(.main, io, .{ .block = .{ .slice = &env } }, &err) catch std.debug.panic("connect failed: {f}", .{err});
+    }
     thread.join();
+}
+fn setEnv(name: [*:0]const u16, value: [*:0]const u16) void {
+    if (0 == win32.SetEnvironmentVariableW(name, value)) std.debug.panic("SetEnvironmentVariable failed with {t}", .{win32.GetLastError()});
 }
 /// Connects zin to a new fake server and completes setup.
 fn connectReady(server: *FakeServer, opt: struct { dpi: u32 = 96 }) void {
@@ -1246,6 +1289,8 @@ fn testNoWritesAfterQuitOrWriteFailure() void {
 
 /// A signal handler running while mainLoop waits isn't an error.
 fn testSignalWhileWaiting() void {
+    // no signals
+    if (builtin.os.tag == .windows) return;
     var server: FakeServer = undefined;
     connectReady(&server, .{});
     _ = createAndExpect(&server, .a);
@@ -1338,7 +1383,7 @@ fn testConnectionClosed() void {
         server.stream.close(server_io);
         expectError(error.X11ConnectionClosed, zin.mainLoop());
         zin.x11Disconnect(.main);
-        server.listener.deinit(server_io);
+        server.closeListener();
     }
     // after setup
     {
@@ -1347,7 +1392,7 @@ fn testConnectionClosed() void {
         server.stream.close(server_io);
         expectError(error.X11ConnectionClosed, zin.mainLoop());
         zin.x11Disconnect(.main);
-        server.listener.deinit(server_io);
+        server.closeListener();
     }
     // in the middle of a message, during setup and after
     {
@@ -1359,7 +1404,7 @@ fn testConnectionClosed() void {
         server.stream.close(server_io);
         expectError(error.X11ConnectionClosed, zin.platform.finishSetup());
         zin.x11Disconnect(.main);
-        server.listener.deinit(server_io);
+        server.closeListener();
     }
     {
         var server: FakeServer = undefined;
@@ -1369,7 +1414,7 @@ fn testConnectionClosed() void {
         server.stream.close(server_io);
         expectError(error.X11ConnectionClosed, zin.mainLoop());
         zin.x11Disconnect(.main);
-        server.listener.deinit(server_io);
+        server.closeListener();
     }
     // reset during setup, between messages and in the middle of one
     {
@@ -1379,7 +1424,7 @@ fn testConnectionClosed() void {
         server.reset();
         expectError(error.X11ConnectionClosed, zin.platform.finishSetup());
         zin.x11Disconnect(.main);
-        server.listener.deinit(server_io);
+        server.closeListener();
     }
     {
         var server: FakeServer = undefined;
@@ -1387,7 +1432,7 @@ fn testConnectionClosed() void {
         server.reset();
         expectError(error.X11ConnectionClosed, zin.mainLoop());
         zin.x11Disconnect(.main);
-        server.listener.deinit(server_io);
+        server.closeListener();
     }
     {
         var server: FakeServer = undefined;
@@ -1397,7 +1442,7 @@ fn testConnectionClosed() void {
         server.reset();
         expectError(error.X11ConnectionClosed, zin.mainLoop());
         zin.x11Disconnect(.main);
-        server.listener.deinit(server_io);
+        server.closeListener();
     }
     // after quitMainLoop it's not an error
     {
@@ -1808,7 +1853,9 @@ pub fn main(init: std.process.Init.Minimal) void {
     zin.staticWindow(.a).registerClass(.{ .callback = callbackA, .win32_name = zin.L("A"), .macos_view = "A" }, .win32_no_icons);
     zin.staticWindow(.b).registerClass(.{ .callback = callbackB, .win32_name = zin.L("B"), .macos_view = "B" }, .win32_no_icons);
 
-    var args = init.args.iterate();
+    var args_buf: [1000]u8 = undefined;
+    var args_allocator: std.heap.FixedBufferAllocator = .init(&args_buf);
+    var args = init.args.iterateAllocator(args_allocator.allocator()) catch @panic("out of memory");
     _ = args.next();
     if (args.next()) |case| return runPanicCase(case);
 

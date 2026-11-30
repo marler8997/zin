@@ -1546,51 +1546,122 @@ pub fn x11UpdateWindows() error{WriteFailed}!usize {
     return update_count;
 }
 
-fn pollSocketReader(socket_reader: *std.Io.net.Stream.Reader, timeout_nanos: ?u64) !enum { ready, timeout, interrupted } {
+pub const PollResult = enum { ready, timeout, interrupted };
+fn pollSocketReader(poll_handle: PollHandle, socket_reader: *std.Io.net.Stream.Reader, timeout_nanos: ?u64) !PollResult {
     if (socket_reader.interface.bufferedLen() > 0) return .ready;
-    var poll_fds = [_]std.posix.pollfd{
-        .{
-            .fd = socket_reader.stream.socket.handle,
-            .events = std.posix.POLL.IN,
-            .revents = 0,
+    return poll(poll_handle, socket_reader.stream.socket.handle, timeout_nanos);
+}
+
+/// What poll needs besides the socket: an event to wait on for Windows' AFD
+/// poll, nothing elsewhere.
+pub const PollHandle = struct {
+    event: switch (builtin.os.tag) {
+        .windows => std.os.windows.HANDLE,
+        else => void,
+    },
+
+    pub fn init() PollHandle {
+        return .{ .event = switch (builtin.os.tag) {
+            .windows => win32.CreateEventW(null, win32.TRUE, win32.FALSE, null) orelse
+                std.debug.panic("CreateEvent failed with {t}", .{win32.GetLastError()}),
+            else => {},
+        } };
+    }
+    pub fn deinit(handle: PollHandle) void {
+        if (builtin.os.tag == .windows) {
+            if (0 == win32.CloseHandle(handle.event)) std.debug.panic("CloseHandle failed with {t}", .{win32.GetLastError()});
+        }
+    }
+};
+
+/// Waits for `socket` to have data. Linux has ppoll for nanosecond timeouts
+/// and Windows' AFD poll takes 100ns units. macOS's poll takes milliseconds.
+/// The last two round up so a timer is due when they time out.
+/// `.interrupted` means a signal handler ran, std.posix.poll would retry.
+pub fn poll(handle: PollHandle, socket: std.Io.net.Socket.Handle, timeout_nanos: ?u64) !PollResult {
+    switch (builtin.os.tag) {
+        .linux => {
+            var fds = [_]std.posix.pollfd{.{ .fd = socket, .events = std.posix.POLL.IN, .revents = 0 }};
+            const timeout_ts: std.posix.timespec = if (timeout_nanos) |t| .{
+                .sec = @intCast(@divTrunc(t, std.time.ns_per_s)),
+                .nsec = @intCast(t % std.time.ns_per_s),
+            } else undefined;
+            const count = std.posix.ppoll(&fds, if (timeout_nanos != null) &timeout_ts else null, null) catch |err| switch (err) {
+                error.SignalInterrupt => return .interrupted,
+                else => |e| return e,
+            };
+            return pollResult(count);
         },
-    };
-    const count = poll(&poll_fds, timeout_nanos) catch |err| switch (err) {
-        // a signal handler ran, the caller checks its timers again
-        error.SignalInterrupt => return .interrupted,
-        else => |e| return e,
-    };
+        // std creates sockets with the AFD driver, not Winsock, so it's AFD's
+        // poll (what WSAPoll uses) that knows them. Its timeout is relative
+        // when negative, in 100ns units.
+        .windows => {
+            const windows = std.os.windows;
+            var info: AfdPollInfo = .{
+                .timeout = if (timeout_nanos) |t| -@as(i64, @intCast(t / 100 + @intFromBool(t % 100 != 0))) else std.math.maxInt(i64),
+                .handle_count = 1,
+                .exclusive = 0,
+                .handle = .{ .handle = socket, .events = .{ .receive = true, .disconnect = true, .abort = true, .local_close = true }, .status = .SUCCESS },
+            };
+            var iosb: windows.IO_STATUS_BLOCK = undefined;
+            switch (windows.ntdll.NtDeviceIoControlFile(socket, handle.event, null, null, &iosb, windows.IOCTL.AFD.POLL, &info, @sizeOf(AfdPollInfo), &info, @sizeOf(AfdPollInfo))) {
+                .SUCCESS => {},
+                .PENDING => switch (win32.WaitForSingleObject(handle.event, win32.INFINITE)) {
+                    win32.WAIT_OBJECT_0 => {},
+                    else => |result| std.debug.panic("WaitForSingleObject returned {}, error {t}", .{ @backingInt(result), win32.GetLastError() }),
+                },
+                .INSUFFICIENT_RESOURCES => return error.SystemResources,
+                else => |status| return windows.unexpectedStatus(status),
+            }
+            return switch (iosb.u.Status) {
+                .SUCCESS => pollResult(info.handle_count),
+                .TIMEOUT => .timeout,
+                .INSUFFICIENT_RESOURCES => error.SystemResources,
+                else => |status| windows.unexpectedStatus(status),
+            };
+        },
+        else => {
+            var fds = [_]std.posix.pollfd{.{ .fd = socket, .events = std.posix.POLL.IN, .revents = 0 }};
+            const rc = std.posix.system.poll(&fds, fds.len, pollMillis(timeout_nanos));
+            switch (std.posix.errno(rc)) {
+                .SUCCESS => return pollResult(@intCast(rc)),
+                .INTR => return .interrupted,
+                .NOMEM => return error.SystemResources,
+                .FAULT, .INVAL => unreachable,
+                else => |e| return std.posix.unexpectedErrno(e),
+            }
+        },
+    }
+}
+/// AFD_POLL_INFO with one handle
+const AfdPollInfo = extern struct {
+    timeout: i64,
+    handle_count: u32,
+    exclusive: u32,
+    handle: extern struct {
+        handle: std.os.windows.HANDLE,
+        events: packed struct(u32) {
+            receive: bool = false,
+            receive_expedited: bool = false,
+            send: bool = false,
+            disconnect: bool = false,
+            abort: bool = false,
+            local_close: bool = false,
+            reserved6: u26 = 0,
+        },
+        status: std.os.windows.NTSTATUS,
+    },
+};
+fn pollMillis(timeout_nanos: ?u64) i32 {
+    const t = timeout_nanos orelse return -1;
+    return std.math.cast(i32, t / std.time.ns_per_ms + @intFromBool(t % std.time.ns_per_ms != 0)) orelse std.math.maxInt(i32);
+}
+fn pollResult(count: usize) PollResult {
     return switch (count) {
         0 => .timeout,
         1 => .ready,
         else => unreachable,
     };
-}
-
-/// ppoll on Linux for nanosecond timeouts. macOS doesn't have it, so poll
-/// elsewhere, rounded up to milliseconds so a timer is due when it times out.
-/// Unlike std.posix.poll, which retries, a signal returns SignalInterrupt.
-fn poll(fds: []std.posix.pollfd, timeout_nanos: ?u64) std.posix.PPollError!usize {
-    if (builtin.os.tag == .linux) {
-        const timeout_ts: std.posix.timespec = if (timeout_nanos) |t| .{
-            .sec = @intCast(@divTrunc(t, std.time.ns_per_s)),
-            .nsec = @intCast(t % std.time.ns_per_s),
-        } else undefined;
-        return std.posix.ppoll(fds, if (timeout_nanos != null) &timeout_ts else null, null);
-    }
-    const timeout_ms: i32 = if (timeout_nanos) |t|
-        std.math.cast(i32, t / std.time.ns_per_ms + @intFromBool(t % std.time.ns_per_ms != 0)) orelse std.math.maxInt(i32)
-    else
-        -1;
-    const fds_count = std.math.cast(std.posix.nfds_t, fds.len) orelse return error.SystemResources;
-    const rc = std.posix.system.poll(fds.ptr, fds_count, timeout_ms);
-    switch (std.posix.errno(rc)) {
-        .SUCCESS => return @intCast(rc),
-        .INTR => return error.SignalInterrupt,
-        .NOMEM => return error.SystemResources,
-        .FAULT, .INVAL => unreachable,
-        else => |e| return std.posix.unexpectedErrno(e),
-    }
 }
 
 const Timeout = union(enum) {
@@ -1638,9 +1709,9 @@ fn getTimerMinTimeout(maybe_now_ref: *?std.Io.Timestamp) Timeout {
     return if (maybe_min_nanos) |nanos| .{ .nanos = nanos } else .none;
 }
 
-fn drainSocket() !enum { quit, handled_messages, no_messages } {
+fn drainSocket(poll_handle: PollHandle) !enum { quit, handled_messages, no_messages } {
     var handled_message: bool = false;
-    while (true) switch (try pollSocketReader(&global.i.socket_reader, 0)) {
+    while (true) switch (try pollSocketReader(poll_handle, &global.i.socket_reader, 0)) {
         // the app quit, it gets no more callbacks
         .ready => if (global.conn.?.status == .quit_requested) return .quit else {
             try readHandleMessage(&global.conn.?);
@@ -1658,11 +1729,14 @@ pub fn mainLoop() !void {
     };
 }
 fn mainLoopInner() !void {
+    const poll_handle: PollHandle = .init();
+    defer poll_handle.deinit();
+
     var check_windows: bool = true;
     while (true) {
         if (try global.conn.?.canWrite()) global.conn.?.sink.writer.flush() catch |e| return global.conn.?.teeWriteError(e);
 
-        switch (try drainSocket()) {
+        switch (try drainSocket(poll_handle)) {
             .quit => return,
             .handled_messages => check_windows = true,
             .no_messages => {},
@@ -1685,7 +1759,7 @@ fn mainLoopInner() !void {
                     check_windows = false;
                     continue;
                 }
-                switch (try pollSocketReader(&global.i.socket_reader, timeout_nanos)) {
+                switch (try pollSocketReader(poll_handle, &global.i.socket_reader, timeout_nanos)) {
                     .ready, .interrupted => continue,
                     .timeout => {
                         var new_now: ?std.Io.Timestamp = null;
@@ -1830,6 +1904,9 @@ pub fn x11HandleMessage(source: *x11.Source, msg_kind: x11.ServerMsgKind) !void 
             const remaining = source.replyRemainingSize();
             if (zin.config.x11_on_unhandled_reply) |func| {
                 try func(reply.flexible, reply.sequence, reply.word_count);
+                // quitMainLoop shut the socket down, the rest of the reply
+                // doesn't matter
+                if (global.conn.?.status == .quit_requested) return;
                 const new_remaining = source.replyRemainingSize();
                 if (new_remaining != remaining) {
                     try source.discardRemaining();

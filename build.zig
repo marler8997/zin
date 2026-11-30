@@ -85,7 +85,8 @@ pub fn build(b: *std.Build) void {
             const run = b.addRunArtifact(exe);
             run.addArg(case[0]);
             run.addCheck(.{ .expect_stderr_match = case[1] });
-            run.addCheck(.{ .expect_term = .{ .signal = .ABRT } });
+            // std.process.abort exits with 3 on Windows
+            run.addCheck(.{ .expect_term = if (target.result.os.tag == .windows) .{ .exited = 3 } else .{ .signal = .ABRT } });
             test_x11.dependOn(&run.step);
         }
         test_step.dependOn(test_x11);

@@ -18,7 +18,7 @@ jobs:
       - run: zig build --summary all install examples
       - run: zig build --summary all test
       # X11 against a fake server, Linux runs these in the step above
-      - if: matrix.os == 'macos-latest'
+      - if: matrix.os != 'ubuntu-latest'
         run: zig build -Dx11 --summary all test
       - run: zig build -Dtarget=x86_64-linux --summary all examples
       - run: zig build -Dtarget=aarch64-linux --summary all examples

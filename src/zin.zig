@@ -520,21 +520,21 @@ pub const LRESULT = switch (builtin.os.tag) {
     .windows => platform.win32.LRESULT,
     else => *anyopaque,
 };
-const MaybeWndProc = switch (builtin.os.tag) {
-    .windows => ?*const fn (
+const MaybeWndProc = switch (platform_kind) {
+    .win32 => ?*const fn (
         hwnd: HWND,
         msg: u32,
         wparam: WPARAM,
         lparam: LPARAM,
     ) callconv(.winapi) LRESULT,
-    else => void,
+    .x11, .macos => void,
 };
 pub const WindowClassRuntimeConfig = struct {
     win32_icon_large: MaybeWin32Icon,
     win32_icon_small: MaybeWin32Icon,
-    win32_wndproc: MaybeWndProc = switch (builtin.os.tag) {
-        .windows => null,
-        else => {},
+    win32_wndproc: MaybeWndProc = switch (platform_kind) {
+        .win32 => null,
+        .x11, .macos => {},
     },
 
     pub const win32_no_icons: WindowClassRuntimeConfig = .{
