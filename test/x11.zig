@@ -1301,6 +1301,28 @@ fn testEventsForUnknownWindowsAreIgnored() void {
     disconnect(&server);
 }
 
+/// Other clients can send any event to a window with SendEvent.
+fn testUnselectedEventsAreIgnored() void {
+    var server: FakeServer = undefined;
+    connectReady(&server, .{});
+    const create = createAndExpect(&server, .a);
+    callback_log.clear();
+    // FocusIn, EnterNotify, SelectionRequest and an extension event
+    for ([_]u8{ 9, 7, 30, 90 }) |code| {
+        server.event(code, create.sequence, &.{.{ .offset = 4, .value = .{ .u32 = windowXid(.a) } }});
+    }
+    server.keyPress(create.sequence, windowXid(.a));
+    clientHandle(5);
+    callback_log.expect(&.{.{ .key = .a }});
+
+    // a code the core protocol doesn't define
+    server.event(40, create.sequence, &.{});
+    const kind = conn().source.readKind() catch |err| std.debug.panic("readKind failed with {t}", .{err});
+    expectError(error.X11UnexpectedMessage, zin.platform.x11HandleMessage(&conn().source, kind));
+    zin.staticWindow(.a).destroy();
+    disconnect(&server);
+}
+
 fn testConnectionClosed() void {
     // during setup
     {
@@ -1804,6 +1826,7 @@ pub fn main(init: std.process.Init.Minimal) void {
         .{ "signal while waiting", testSignalWhileWaiting, .{} },
         .{ "app destroy is reported", testAppDestroyIsReported, .{} },
         .{ "events for unknown windows are ignored", testEventsForUnknownWindowsAreIgnored, .{} },
+        .{ "unselected events are ignored", testUnselectedEventsAreIgnored, .{} },
         .{ "connection closed", testConnectionClosed, .{} },
         .{ "setup errors", testSetupErrors, .{} },
         .{ "setup out of order", testSetupOutOfOrder, .{} },

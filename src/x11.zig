@@ -1947,6 +1947,26 @@ pub fn x11HandleMessage(source: *x11.Source, msg_kind: x11.ServerMsgKind) !void 
         .ReparentNotify,
         .GravityNotify,
         .CirculateNotify,
+        // zin doesn't select these, they come from another client's SendEvent
+        // or from requests the app made itself
+        .EnterNotify,
+        .LeaveNotify,
+        .FocusIn,
+        .FocusOut,
+        .KeymapNotify,
+        .GraphicsExposure,
+        .NoExposure,
+        .VisibilityNotify,
+        .CreateNotify,
+        .MapRequest,
+        .ConfigureRequest,
+        .ResizeRequest,
+        .CirculateRequest,
+        .SelectionClear,
+        .SelectionRequest,
+        .SelectionNotify,
+        .ColormapNotify,
+        .ExtensionEvent,
         => {
             log.debug("ignoring X11 {f}", .{source.readFmtDropError()});
             // ensures we still discard the rest of the message if logging is disabled
@@ -2031,7 +2051,8 @@ pub fn x11HandleMessage(source: *x11.Source, msg_kind: x11.ServerMsgKind) !void 
             }
             log.debug("ignoring PropertyNotify: window={any} atom={any}", .{ event.window, event.atom });
         },
-        else => {
+        // the core protocol doesn't define them and SendEvent can't send them
+        .UnknownCoreEvent => {
             log.err("Unexpected X11 {f}", .{source.readFmtDropError()});
             try source.discardRemaining();
             return error.X11UnexpectedMessage;
