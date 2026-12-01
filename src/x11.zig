@@ -505,7 +505,7 @@ fn readKeymapReply(source: *x11.Source, reply: x11.servermsg.Reply) !x11.keymap.
         for (0..keysyms_per_keycode) |index| {
             const keysym_u32 = try source.takeReplyInt(u32);
             if (index < 4) {
-                keymap.array[keycode - 8][index] = @fromBackingInt(@intCast(@as(u16, @truncate(keysym_u32))));
+                keymap.array[keycode - 8][index] = @fromBackingInt(keysym_u32);
             }
         }
     }
@@ -1375,7 +1375,7 @@ pub fn clampFromI32(comptime T: type, i: i32) T {
     return @intCast(i);
 }
 
-pub const VirtualKey = enum(u16) {
+pub const VirtualKey = enum(u32) {
     backspace = @backingInt(x11.charset.Combined.kbd_backspace_back_space_back_char),
     tab = @backingInt(x11.charset.Combined.kbd_tab),
     @"return" = @backingInt(x11.charset.Combined.kbd_return_enter),
@@ -2188,7 +2188,7 @@ fn keyFromX11(direction: enum { up, down }, keycode: u8, mask: x11.KeyButtonMask
             .up => .up,
             .down => .down,
         },
-        .vk = @fromBackingInt(@intCast(@backingInt(keysym))),
+        .vk = @fromBackingInt(@backingInt(keysym)),
         .scan_code = keycode,
         .win32_extended = {},
         .x11_mask = mask,

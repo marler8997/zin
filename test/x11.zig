@@ -1177,6 +1177,18 @@ fn testKeymapChange() void {
     clientHandle(1);
     expectEq(u32, @backingInt(last_key_a.?.vk), 'b');
 
+    // keysyms have 32 bits, e.g. XF86Search, which has Escape in its low 16
+    server.mappingNotify(get.sequence, .keyboard);
+    clientHandle(1);
+    clientFlush();
+    const get_xf86 = server.expectRequests(&.{Opcode.GetKeyboardMapping})[0];
+    server.replyKeymap(get_xf86.sequence, 0x1008ff1b, 7);
+    clientHandle(1);
+    last_key_a = null;
+    server.keyPress(get_xf86.sequence, windowXid(.a));
+    clientHandle(1);
+    expectEq(u32, @backingInt(last_key_a.?.vk), 0x1008ff1b);
+
     // a change after a write failed
     conn().status = .write_failed;
     server.mappingNotify(get.sequence, .keyboard);

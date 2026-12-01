@@ -11,8 +11,8 @@
             .lazy = true,
         },
         .x11 = .{
-            .url = "git+https://github.com/marler8997/zigx#bb3ab9b7d16910ac475ba8486e55976359ee711f",
-            .hash = "x11-0.0.0-yWuw5kzjDQDNaGViOQHMZSmbulMY2NIudoJ6VpNwK0_C",
+            .url = "git+https://github.com/marler8997/zigx#9a40fbc2d5b4e9c53ff3b57e374b56adf0d90583",
+            .hash = "x11-0.0.0-yWuw5t3sDQD3YHPNnMw-V2DrDMqqRIGWsCHlT6RO_W5z",
             .lazy = true,
         },
         .objc = .{
