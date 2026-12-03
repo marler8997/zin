@@ -297,21 +297,30 @@ pub fn connect(thread: zin.ThreadId, io: std.Io, environ: std.process.Environ, o
     std.log.info("setup reply {f}", .{global.i.setup});
     var source: x11.Source = .initFinishSetup(&global.i.socket_reader.interface, &global.i.setup);
 
-    var on_visual_adapter: x11.draft.OnVisual = if (zin.config.x11_on_visual) |f|
-        .{ .func = struct {
-            fn cb(_: *x11.draft.OnVisual, si: u8, d: u8, vi: u16, v: *const x11.VisualType) void {
-                f(si, d, vi, v);
-            }
-        }.cb }
-    else
-        undefined;
-
-    global.i.screen = (x11.draft.readSetupDynamic(&source, &global.i.setup, .{
-        .on_visual = if (zin.config.x11_on_visual != null) &on_visual_adapter else null,
-    }) catch |err| switch (err) {
-        error.Protocol => return out_err.set(.{ .protocol_error = .setup_dynamic }),
-        error.ReadFailed, error.EndOfStream => |e| return out_err.setRecv(e),
-    }) orelse return out_err.set(.no_screen);
+    global.i.screen = screen_blk: {
+        var first_screen: ?x11.ScreenHeader = null;
+        var setup_reader: x11.SetupReader = .init(&global.i.setup);
+        while (setup_reader.next(&source) catch |err| switch (err) {
+            error.Protocol => return out_err.set(.{ .protocol_error = .setup_dynamic }),
+            error.ReadFailed, error.EndOfStream => |e| return out_err.setRecv(e),
+        }) |item| switch (item) {
+            .vendor => |v| {
+                var used = false;
+                log.info("vendor '{f}'", .{source.fmtReplyData(v.len, &used)});
+            },
+            .format => |f| log.info(
+                "format {} depth={} bpp={} scanlinepad={}",
+                .{ f.index, f.format.depth, f.format.bits_per_pixel, f.format.scanline_pad },
+            ),
+            .screen => |s| {
+                log.info("screen {} | {}", .{ s.index, s.header });
+                if (s.index == 0) first_screen = s.header;
+            },
+            .depth => |d| log.info("screen {} | depth {} | {}", .{ d.screen_index, d.index, d.header }),
+            .visual => |v| if (zin.config.x11_on_visual) |f| f(v.screen_index, v.depth, v.index, &v.visual),
+        };
+        break :screen_blk first_screen orelse return out_err.set(.no_screen);
+    };
     global.i.socket_writer = global.i.socket_reader.stream.writer(io, &global.write_buffer);
     var sink: x11.RequestSink = .{ .writer = &global.i.socket_writer.interface };
 
