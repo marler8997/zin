@@ -120,11 +120,6 @@ pub const Connection = struct {
         return conn.depth.rgbFrom24(rgb24);
     }
 
-    fn windowFromId(self: *const Connection, id: x11.Window) Window {
-        _ = self;
-        _ = id;
-        @panic("todo");
-    }
     fn windowFromX11Id(self: *const Connection, x11_window: x11.Window) ?zin.WindowId {
         const off = self.id_range.offset(@fromBackingInt(@intCast(@backingInt(x11_window)))) orelse return null;
         if (off >= window_count * fixed_ids_per_window) return null;
@@ -135,20 +130,6 @@ pub const Connection = struct {
         const off = self.id_range.offset(@fromBackingInt(@intCast(id))) orelse return null;
         if (off >= window_count * fixed_ids_per_window) return null;
         return @fromBackingInt(@intCast(@divTrunc(off, fixed_ids_per_window)));
-    }
-    fn drawableFromX11Id(self: *const Connection, id: u32) union(enum) {
-        not_drawable,
-        window: zin.WindowId,
-        pixmap: zin.WindowId,
-    } {
-        const off = self.id_range.offset(@fromBackingInt(@intCast(id))) orelse return .not_drawable;
-        if (off >= window_count * fixed_ids_per_window) return .not_drawable;
-        return switch (@as(FixedWindowObject, @fromBackingInt(@intCast(off % fixed_ids_per_window)))) {
-            .window => .{ .window = @fromBackingInt(@intCast(@divTrunc(off, fixed_ids_per_window))) },
-            .graphics_context => .not_drawable,
-            .pixmap_0, .pixmap_1 => .{ .pixmap = @fromBackingInt(@intCast(@divTrunc(off, fixed_ids_per_window))) },
-            .present_event => .not_drawable,
-        };
     }
 
     pub fn windowXid(self: *const Connection, id: zin.WindowId) x11.Window {
@@ -171,15 +152,6 @@ pub const Connection = struct {
         const resource = self.id_range.add(@intCast(window_count * fixed_ids_per_window + self.next_id_offset)) orelse return null;
         self.next_id_offset += 1;
         return resource;
-    }
-    fn releaseId(self: *Connection, id: x11.Resource) void {
-        const off = self.id_range.offset(id) orelse @panic("releaseId: id not in range");
-        const dynamic_offset = off - window_count * fixed_ids_per_window;
-        if (self.next_id_offset == dynamic_offset + 1) {
-            self.next_id_offset = @intCast(dynamic_offset);
-        } else {
-            @panic("todo");
-        }
     }
 };
 
