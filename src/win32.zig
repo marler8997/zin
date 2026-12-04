@@ -116,7 +116,7 @@ pub const WindowClass = struct {
     }
 };
 fn registerWindowClass(
-    comptime window_id: zin.StaticWindowId,
+    comptime window_id: zin.WindowId,
     comptime def: zin.WindowClassDefinition(window_id),
     runtime_config: zin.WindowClassRuntimeConfig,
 ) WindowClass {
@@ -195,13 +195,13 @@ pub fn calcTitleLen(title: []const u8) usize {
 }
 
 const thread_count = @typeInfo(zin.ThreadId).@"enum".field_names.len;
-const static_window_count = @typeInfo(zin.StaticWindowId).@"enum".field_names.len;
+const window_count = @typeInfo(zin.WindowId).@"enum".field_names.len;
 const global = struct {
     var process_init_check: zin.ProcessInitCheck = .{};
-    var static_classes: [static_window_count]?WindowClass = @splat(null);
-    var static_windows: [static_window_count]?Window = @splat(null);
+    var classes: [window_count]?WindowClass = @splat(null);
+    var windows: [window_count]?Window = @splat(null);
     /// the app can't create a window it destroyed again
-    var static_windows_destroyed: [static_window_count]bool = @splat(false);
+    var windows_destroyed: [window_count]bool = @splat(false);
     var thread_init_checks: [thread_count]zin.ThreadInitCheck = @splat(.{});
     /// The Direct2D factory of each thread that has a direct2d window, set
     /// between that thread's threadInit and threadDeinit.
@@ -213,7 +213,7 @@ const global = struct {
     var d2d_objects: [d2d_layout.window_count]?D2dObjects = @splat(null);
 
     fn updateD2dTarget(
-        comptime window_id: zin.StaticWindowId,
+        comptime window_id: zin.WindowId,
         hwnd: win32.HWND,
         size: win32.SIZE,
     ) *win32.ID2D1HwndRenderTarget {
@@ -255,12 +255,12 @@ const global = struct {
     }
 
     /// A direct2d window's stored texts, indexed by its `TextId`.
-    fn d2dStoredTexts(comptime window_id: zin.StaticWindowId) []D2dStoredText {
+    fn d2dStoredTexts(comptime window_id: zin.WindowId) []D2dStoredText {
         const count = @typeInfo(window_id.getConfig().TextId).@"enum".field_names.len;
         return global.d2d_stored_texts[comptime d2d_layout.text_start[@backingInt(window_id)]..][0..count];
     }
 
-    fn releaseD2dObjects(comptime window_id: zin.StaticWindowId) void {
+    fn releaseD2dObjects(comptime window_id: zin.WindowId) void {
         const objects = global.d2d_objects[comptime d2dWindowIndex(window_id)] orelse return;
         global.d2d_objects[comptime d2dWindowIndex(window_id)] = null;
         if (objects.brush) |brush| _ = brush.IUnknown.Release();
@@ -301,17 +301,17 @@ fn d2dSize(size: win32.SIZE) win32.D2D_SIZE_U {
 const D2dLayout = struct {
     window_count: usize,
     /// A window's index in `global.d2d_objects`, null if it doesn't use direct2d.
-    window_index: [static_window_count]?usize,
+    window_index: [window_count]?usize,
     text_count: usize,
     /// Where a window's texts start in `global.d2d_stored_texts`.
-    text_start: [static_window_count]usize,
+    text_start: [window_count]usize,
     factory_count: usize,
     /// A thread's index in `global.d2d_factories`, null if none of its
     /// windows use direct2d.
     factory_index: [thread_count]?usize,
 };
 const d2d_layout: D2dLayout = blk: {
-    @setEvalBranchQuota(1000 + 20 * (static_window_count + thread_count));
+    @setEvalBranchQuota(1000 + 20 * (window_count + thread_count));
     var layout: D2dLayout = .{
         .window_count = 0,
         .window_index = @splat(null),
@@ -321,7 +321,7 @@ const d2d_layout: D2dLayout = blk: {
         .factory_index = @splat(null),
     };
     var thread_has_d2d: [thread_count]bool = @splat(false);
-    for (std.enums.values(zin.StaticWindowId)) |window_id| {
+    for (std.enums.values(zin.WindowId)) |window_id| {
         const config = window_id.getConfig();
         layout.text_start[@backingInt(window_id)] = layout.text_count;
         switch (config.win32.render) {
@@ -342,7 +342,7 @@ const d2d_layout: D2dLayout = blk: {
     break :blk layout;
 };
 
-fn d2dWindowIndex(comptime window_id: zin.StaticWindowId) usize {
+fn d2dWindowIndex(comptime window_id: zin.WindowId) usize {
     return d2d_layout.window_index[@backingInt(window_id)] orelse @compileError(
         "window '" ++ @tagName(window_id) ++ "' doesn't use direct2d",
     );
@@ -374,65 +374,65 @@ pub fn dwriteFactory() *win32.IDWriteFactory {
     return factory;
 }
 
-pub fn staticWindow(comptime window_id: zin.StaticWindowId) type {
+pub fn window(comptime window_id: zin.WindowId) type {
     return struct {
         const Self = @This();
 
         pub fn handle() win32.HWND {
-            return global.static_windows[@backingInt(window_id)].?.asHwnd();
+            return global.windows[@backingInt(window_id)].?.asHwnd();
         }
 
         pub fn registerClass(
             comptime def: zin.WindowClassDefinition(window_id),
             config: zin.WindowClassRuntimeConfig,
         ) void {
-            std.debug.assert(global.static_classes[@backingInt(window_id)] == null);
-            global.static_classes[@backingInt(window_id)] = registerWindowClass(window_id, def, config);
+            std.debug.assert(global.classes[@backingInt(window_id)] == null);
+            global.classes[@backingInt(window_id)] = registerWindowClass(window_id, def, config);
         }
         pub fn unregisterClass() void {
-            global.static_classes[@backingInt(window_id)].?.unregister();
+            global.classes[@backingInt(window_id)].?.unregister();
         }
         pub fn create(opt: zin.CreateWindowOptions) zin.CreateWindowError!void {
-            if (global.static_windows_destroyed[@backingInt(window_id)])
+            if (global.windows_destroyed[@backingInt(window_id)])
                 @panic("create called on a window the app destroyed, hide windows to show them again");
-            std.debug.assert(global.static_windows[@backingInt(window_id)] == null);
+            std.debug.assert(global.windows[@backingInt(window_id)] == null);
             const hwnd = try createWindow(
-                global.static_classes[@backingInt(window_id)] orelse zin.debugPanicOrUnreachable(
-                    "registerClass was not called for static window '{s}'",
+                global.classes[@backingInt(window_id)] orelse zin.debugPanicOrUnreachable(
+                    "registerClass was not called for window '{s}'",
                     .{@tagName(window_id)},
                 ),
                 &opt,
             );
-            std.debug.assert(global.static_windows[@backingInt(window_id)] == windowFromHwnd(hwnd));
+            std.debug.assert(global.windows[@backingInt(window_id)] == windowFromHwnd(hwnd));
         }
         pub fn destroy() void {
-            global.static_windows[@backingInt(window_id)].?.destroy();
+            global.windows[@backingInt(window_id)].?.destroy();
         }
         pub fn getClientSize() zin.XY(i32) {
-            const window = global.static_windows[@backingInt(window_id)] orelse
+            const w = global.windows[@backingInt(window_id)] orelse
                 @panic("getClientSize called before the window's .created callback or after it was destroyed");
-            return window.getClientSize();
+            return w.getClientSize();
         }
         pub fn show() void {
-            global.static_windows[@backingInt(window_id)].?.show();
+            global.windows[@backingInt(window_id)].?.show();
         }
         pub fn hide() void {
-            global.static_windows[@backingInt(window_id)].?.hide();
+            global.windows[@backingInt(window_id)].?.hide();
         }
         pub fn foreground() void {
-            global.static_windows[@backingInt(window_id)].?.foreground();
+            global.windows[@backingInt(window_id)].?.foreground();
         }
         pub fn invalidate() void {
-            global.static_windows[@backingInt(window_id)].?.invalidate();
+            global.windows[@backingInt(window_id)].?.invalidate();
         }
         pub fn startTimerMillis(id: window_id.getConfig().TimerId(), millis: u32) void {
-            global.static_windows[@backingInt(window_id)].?.startTimerMillis(
+            global.windows[@backingInt(window_id)].?.startTimerMillis(
                 zin.intFromTimerId(usize, window_id.getConfig().TimerId(), id),
                 millis,
             );
         }
         pub fn startTimerNanos(id: window_id.getConfig().TimerId(), nanos: u64) void {
-            global.static_windows[@backingInt(window_id)].?.startTimerNanos(
+            global.windows[@backingInt(window_id)].?.startTimerNanos(
                 zin.intFromTimerId(usize, window_id.getConfig().TimerId(), id),
                 nanos,
             );
@@ -785,7 +785,7 @@ fn mouseDownFromWparam(wparam: win32.WPARAM) zin.MouseButtonsDown {
 
 const WndProc = fn (win32.HWND, u32, win32.WPARAM, win32.LPARAM) callconv(.winapi) win32.LRESULT;
 pub fn makeWndProc(
-    window_id: zin.StaticWindowId,
+    window_id: zin.WindowId,
     class: zin.WindowClassDefinition(window_id),
 ) WndProc {
     return (struct {
@@ -811,8 +811,8 @@ pub fn makeWndProc(
 
             switch (msg) {
                 win32.WM_CREATE => {
-                    std.debug.assert(null == global.static_windows[@backingInt(window_id)]);
-                    global.static_windows[@backingInt(window_id)] = windowFromHwnd(hwnd);
+                    std.debug.assert(null == global.windows[@backingInt(window_id)]);
+                    global.windows[@backingInt(window_id)] = windowFromHwnd(hwnd);
                     // before any WM_SIZE
                     if (comptime window_id.getConfig().window_size_events) class.callback(.created);
                     return 0;
@@ -825,9 +825,9 @@ pub fn makeWndProc(
                             for (global.d2dStoredTexts(window_id)) |*stored| stored.release();
                         },
                     }
-                    std.debug.assert(windowFromHwnd(hwnd) == global.static_windows[@backingInt(window_id)]);
-                    global.static_windows[@backingInt(window_id)] = null;
-                    global.static_windows_destroyed[@backingInt(window_id)] = true;
+                    std.debug.assert(windowFromHwnd(hwnd) == global.windows[@backingInt(window_id)]);
+                    global.windows[@backingInt(window_id)] = null;
+                    global.windows_destroyed[@backingInt(window_id)] = true;
                     if (comptime window_id.getConfig().destroyed_events) class.callback(.{ .destroyed = .app });
                     return 0;
                 },
@@ -1034,7 +1034,7 @@ pub fn makeWndProc(
 }
 
 fn paint(
-    comptime window_id: zin.StaticWindowId,
+    comptime window_id: zin.WindowId,
     class: zin.WindowClassDefinition(window_id),
     hwnd: win32.HWND,
 ) void {
@@ -1129,14 +1129,14 @@ pub const PolygonPoint = extern struct {
     }
 };
 
-pub fn Draw(window_id: zin.StaticWindowId) type {
+pub fn Draw(window_id: zin.WindowId) type {
     return switch (window_id.getConfig().win32.render) {
         .gdi => GdiDraw(window_id),
         .direct2d => D2dDraw(window_id),
     };
 }
 
-fn GdiDraw(window_id: zin.StaticWindowId) type {
+fn GdiDraw(window_id: zin.WindowId) type {
     return struct {
         hwnd: win32.HWND,
         hdc: win32.HDC,
@@ -1216,7 +1216,7 @@ fn d2dColor(rgb: zin.Rgb8) win32.D2D_COLOR_F {
     };
 }
 
-fn D2dDraw(window_id: zin.StaticWindowId) type {
+fn D2dDraw(window_id: zin.WindowId) type {
     return struct {
         hwnd: win32.HWND,
         dpi: u32,

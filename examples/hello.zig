@@ -6,17 +6,17 @@ const win32 = zin.platform.win32;
 
 pub const zin_config: zin.Config = .{
     .ThreadId = enum { main },
-    .StaticWindowId = StaticWindowId,
+    .WindowId = WindowId,
     .x11_on_visual = x11Visual,
     // An optional callback if an x11 unhandled reply comes in.  Allows apps to
     // send their own X11 requests outside of what Zin supports.
     .x11_on_unhandled_reply = x11UnhandledReply,
 };
-const StaticWindowId = enum {
+const WindowId = enum {
     main,
     testWin32,
     extra,
-    pub fn getConfig(self: StaticWindowId) zin.WindowConfigData {
+    pub fn getConfig(self: WindowId) zin.WindowConfigData {
         return switch (self) {
             .main => .{
                 .thread = .main,
@@ -108,7 +108,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
 
     const icons = getIcons(96, 96);
 
-    zin.staticWindow(.main).registerClass(.{
+    zin.window(.main).registerClass(.{
         .callback = callback,
         .win32_name = zin.L("HelloMainWindow"),
         .macos_view = "HelloView",
@@ -116,8 +116,8 @@ pub fn main(init: std.process.Init.Minimal) !void {
         .win32_icon_large = icons.large,
         .win32_icon_small = icons.small,
     });
-    defer zin.staticWindow(.main).unregisterClass();
-    zin.staticWindow(.testWin32).registerClass(test_win32_class, .{
+    defer zin.window(.main).unregisterClass();
+    zin.window(.testWin32).registerClass(test_win32_class, .{
         .win32_icon_large = icons.large,
         .win32_icon_small = icons.small,
         .win32_wndproc = switch (zin.platform_kind) {
@@ -125,32 +125,32 @@ pub fn main(init: std.process.Init.Minimal) !void {
             .x11, .macos => {},
         },
     });
-    defer zin.staticWindow(.testWin32).unregisterClass();
-    zin.staticWindow(.extra).registerClass(.{
+    defer zin.window(.testWin32).unregisterClass();
+    zin.window(.extra).registerClass(.{
         .callback = extraCallback,
         .win32_name = zin.L("HelloExtraWindow"),
         .macos_view = "HelloExtraView",
     }, .win32_no_icons);
-    defer zin.staticWindow(.extra).unregisterClass();
+    defer zin.window(.extra).unregisterClass();
 
-    try zin.staticWindow(.main).create(.{
+    try zin.window(.main).create(.{
         .title = "Hello Example",
         .size = .{ .client_points = .{ .x = 300, .y = 200 } },
         .pos = null,
     });
-    defer zin.staticWindow(.main).destroy();
-    zin.staticWindow(.main).show();
-    zin.staticWindow(.main).startTimerMillis({}, 14);
+    defer zin.window(.main).destroy();
+    zin.window(.main).show();
+    zin.window(.main).startTimerMillis({}, 14);
 
-    try zin.staticWindow(.testWin32).create(.{
+    try zin.window(.testWin32).create(.{
         .title = "Test Win32",
         .size = .{ .client_points = .{ .x = 300, .y = 200 } },
         .pos = null,
     });
     global.test_win32_created = true;
-    defer if (global.test_win32_created) zin.staticWindow(.testWin32).destroy();
-    zin.staticWindow(.testWin32).show();
-    defer if (global.extra == .created) zin.staticWindow(.extra).destroy();
+    defer if (global.test_win32_created) zin.window(.testWin32).destroy();
+    zin.window(.testWin32).show();
+    defer if (global.extra == .created) zin.window(.extra).destroy();
 
     try zin.mainLoop();
 }
@@ -169,7 +169,7 @@ fn callback(cb: zin.Callback(.main)) void {
                 global.text_position = @mod(global.text_position + speed * @as(f32, @floatFromInt(elapsed_ns)), 1.0);
             }
 
-            const size = zin.staticWindow(.main).getClientSize();
+            const size = zin.window(.main).getClientSize();
             d.clear();
             const animate: zin.XY(i32) = .{
                 .x = @intFromFloat(@round(@as(f32, @floatFromInt(size.x)) * global.text_position)),
@@ -221,14 +221,14 @@ fn callback(cb: zin.Callback(.main)) void {
                 d.text(.mouse, "Mouse", p.x, p.y, .white);
             }
         },
-        .timer => zin.staticWindow(.main).invalidate(),
+        .timer => zin.window(.main).invalidate(),
         .key => |key| {
             var keyboard_state: zin.UnicodeKeyboardState = .init();
             const utf8 = key.utf8(keyboard_state.ref());
             if (null != std.mem.findScalar(u8, utf8.slice(), 'n')) {
                 switch (global.extra) {
                     .can_be_created => {
-                        zin.staticWindow(.extra).create(.{
+                        zin.window(.extra).create(.{
                             .title = "Extra Window!",
                             .size = .{ .window_points = .{ .x = 200, .y = 150 } },
                             .pos = null,
@@ -240,8 +240,8 @@ fn callback(cb: zin.Callback(.main)) void {
                 }
                 // TODO: place the new window on top of the current
                 //       one but don't have it take the input focus
-                zin.staticWindow(.extra).show();
-                zin.staticWindow(.main).foreground();
+                zin.window(.extra).show();
+                zin.window(.main).foreground();
             }
         },
         .mouse => |mouse| {
@@ -254,11 +254,11 @@ fn callback(cb: zin.Callback(.main)) void {
             }
             global.mouse_position = mouse.position;
             global.mouse_down = mouse.down;
-            zin.staticWindow(.main).invalidate();
+            zin.window(.main).invalidate();
         },
         .dpi_change => {
             std.log.info("DPI change", .{});
-            zin.staticWindow(.main).invalidate();
+            zin.window(.main).invalidate();
         },
     }
 }
@@ -281,7 +281,7 @@ fn testWin32Wndproc(
 fn testWin32Callback(cb: zin.Callback(.testWin32)) void {
     switch (cb) {
         .close => {
-            zin.staticWindow(.testWin32).destroy();
+            zin.window(.testWin32).destroy();
             global.test_win32_created = false;
         },
         .created, .window_size => {},
@@ -294,7 +294,7 @@ fn testWin32Callback(cb: zin.Callback(.testWin32)) void {
 
 fn extraCallback(cb: zin.Callback(.extra)) void {
     switch (cb) {
-        .close => zin.staticWindow(.extra).hide(),
+        .close => zin.window(.extra).hide(),
         .destroyed => |reason| global.extra = switch (reason) {
             .app => .destroyed,
             .external => .can_be_created,

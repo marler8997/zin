@@ -113,16 +113,16 @@ pub fn panic(panic_opt: zin.PanicOptions) type {
 
 pub const min_timer_id_int = 0;
 
-const static_window_count = @typeInfo(zin.StaticWindowId).@"enum".field_names.len;
+const window_count = @typeInfo(zin.WindowId).@"enum".field_names.len;
 const global = struct {
     var process_init_check: zin.ProcessInitCheck = .{};
     var thread_init_checks: [@typeInfo(zin.ThreadId).@"enum".field_names.len]zin.ThreadInitCheck = @splat(.{});
-    var static_classes: [static_window_count]?AnyZinView = @splat(null);
-    var static_windows: [static_window_count]?NSWindow = @splat(null);
-    var static_callbacks: [static_window_count]?*const anyopaque = @splat(null);
+    var classes: [window_count]?AnyZinView = @splat(null);
+    var windows: [window_count]?NSWindow = @splat(null);
+    var callbacks: [window_count]?*const anyopaque = @splat(null);
 };
 
-pub fn staticWindow(window_id: zin.StaticWindowId) type {
+pub fn window(window_id: zin.WindowId) type {
     const config = window_id.getConfig();
     _ = config;
     return struct {
@@ -133,56 +133,56 @@ pub fn staticWindow(window_id: zin.StaticWindowId) type {
             runtime_config: zin.WindowClassRuntimeConfig,
         ) void {
             _ = runtime_config;
-            std.debug.assert(global.static_classes[@backingInt(window_id)] == null);
+            std.debug.assert(global.classes[@backingInt(window_id)] == null);
             const view = ZinView(window_id, def).create();
-            global.static_classes[@backingInt(window_id)] = view.any();
-            global.static_callbacks[@backingInt(window_id)] = @ptrCast(def.callback);
+            global.classes[@backingInt(window_id)] = view.any();
+            global.callbacks[@backingInt(window_id)] = @ptrCast(def.callback);
         }
         pub fn unregisterClass() void {}
         pub fn create(opt: zin.CreateWindowOptions) zin.CreateWindowError!void {
-            std.debug.assert(global.static_windows[@backingInt(window_id)] == null);
-            global.static_windows[@backingInt(window_id)] = try createWindow(
-                // global.static_classes[@intFromEnum(window_id)] orelse zin.debugPanicOrUnreachable(
-                //     "registerClass was not called for static window '{s}'",
+            std.debug.assert(global.windows[@backingInt(window_id)] == null);
+            global.windows[@backingInt(window_id)] = try createWindow(
+                // global.classes[@intFromEnum(window_id)] orelse zin.debugPanicOrUnreachable(
+                //     "registerClass was not called for window '{s}'",
                 //     .{@tagName(window_id)},
                 // ),
                 &opt,
-                global.static_classes[@backingInt(window_id)] orelse zin.debugPanicOrUnreachable(
-                    "registerClass was not called for static window '{s}'",
+                global.classes[@backingInt(window_id)] orelse zin.debugPanicOrUnreachable(
+                    "registerClass was not called for window '{s}'",
                     .{@tagName(window_id)},
                 ),
             );
             if (comptime window_id.getConfig().window_size_events) {
-                const callback: *const fn (zin.Callback(window_id)) void = @ptrCast(@alignCast(global.static_callbacks[@backingInt(window_id)].?));
+                const callback: *const fn (zin.Callback(window_id)) void = @ptrCast(@alignCast(global.callbacks[@backingInt(window_id)].?));
                 callback(.created);
             }
         }
         pub fn destroy() void {}
         pub fn getClientSize() zin.XY(i32) {
-            const window = global.static_windows[@backingInt(window_id)] orelse
+            const ns_window = global.windows[@backingInt(window_id)] orelse
                 @panic("getClientSize called before the window's .created callback");
-            const view = window.contentView();
+            const view = ns_window.contentView();
             return (AnyZinView{ .obj = view }).getClientSize();
         }
         pub fn show() void {
             // createWindow already shows it, this is for a window hidden since
-            global.static_windows[@backingInt(window_id)].?.orderFront();
+            global.windows[@backingInt(window_id)].?.orderFront();
         }
         pub fn hide() void {
-            global.static_windows[@backingInt(window_id)].?.orderOut();
+            global.windows[@backingInt(window_id)].?.orderOut();
         }
         pub fn foreground() void {
-            global.static_windows[@backingInt(window_id)].?.makeKeyAndOrderFront();
+            global.windows[@backingInt(window_id)].?.makeKeyAndOrderFront();
         }
         pub fn invalidate() void {
-            const view = global.static_windows[@backingInt(window_id)].?.contentView();
+            const view = global.windows[@backingInt(window_id)].?.contentView();
             return (AnyZinView{ .obj = view }).setNeedsDisplay(true);
         }
         pub fn startTimerMillis(id: window_id.getConfig().TimerId(), millis: u32) void {
             startTimerNanos(id, std.time.ns_per_ms * @as(u64, millis));
         }
         pub fn startTimerNanos(id: window_id.getConfig().TimerId(), nanos: u64) void {
-            const view = global.static_windows[@backingInt(window_id)].?.contentView();
+            const view = global.windows[@backingInt(window_id)].?.contentView();
             const seconds = @as(f64, @floatFromInt(nanos)) / std.time.ns_per_s;
             const id_int = zin.intFromTimerId(u32, window_id.getConfig().TimerId(), id);
             const timer = getClass("NSTimer").msgSend(objc.Object, "scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:", .{
@@ -210,8 +210,8 @@ fn createWindow(
     opt: *const zin.CreateWindowOptions,
     view: AnyZinView,
 ) zin.CreateWindowError!NSWindow {
-    const window = NSWindow.alloc();
-    errdefer window.release();
+    const ns_window = NSWindow.alloc();
+    errdefer ns_window.release();
 
     const style_mask: NSWindow.StyleMask = .{
         .titled = 1,
@@ -250,31 +250,31 @@ fn createWindow(
     };
 
     {
-        const result = window.obj.msgSend(objc.Object, "initWithContentRect:styleMask:backing:defer:", .{
+        const result = ns_window.obj.msgSend(objc.Object, "initWithContentRect:styleMask:backing:defer:", .{
             content_rect,
             style_mask,
             @as(u32, 2), // NSBackingStoreBuffered
             false,
         });
-        std.debug.assert(result.value == window.obj.value);
+        std.debug.assert(result.value == ns_window.obj.value);
     }
 
-    // window.obj.msgSend(void, "setMinSize:", .{NSSize{ .width = 100, .height = 100 }});
+    // ns_window.obj.msgSend(void, "setMinSize:", .{NSSize{ .width = 100, .height = 100 }});
 
     {
         const title = NSString.stringWithUTF8String(opt.title);
         defer title.release();
-        window.setTitle(title);
+        ns_window.setTitle(title);
     }
-    window.obj.msgSend(void, "setContentView:", .{view.obj});
+    ns_window.obj.msgSend(void, "setContentView:", .{view.obj});
 
-    window.obj.msgSend(void, "makeFirstResponder:", .{view.obj});
-    window.obj.msgSend(void, "setAcceptsMouseMovedEvents:", .{true});
-    window.makeKeyAndOrderFront();
-    window.obj.msgSend(void, "makeKeyWindow", .{});
-    window.obj.msgSend(void, "makeMainWindow", .{});
+    ns_window.obj.msgSend(void, "makeFirstResponder:", .{view.obj});
+    ns_window.obj.msgSend(void, "setAcceptsMouseMovedEvents:", .{true});
+    ns_window.makeKeyAndOrderFront();
+    ns_window.obj.msgSend(void, "makeKeyWindow", .{});
+    ns_window.obj.msgSend(void, "makeMainWindow", .{});
 
-    return window;
+    return ns_window;
 }
 
 // !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
@@ -460,7 +460,7 @@ pub const VirtualKey = enum(u16) {
 };
 pub const ScanCode = void;
 
-pub fn Draw(window_id: zin.StaticWindowId) type {
+pub fn Draw(window_id: zin.WindowId) type {
     return struct {
         const Self = @This();
         ctx: *c.CGContext,
@@ -571,7 +571,7 @@ const AnyZinView = struct {
     }
 };
 fn ZinView(
-    window_id: zin.StaticWindowId,
+    window_id: zin.WindowId,
     classdef: zin.WindowClassDefinition(window_id),
 ) type {
     return struct {

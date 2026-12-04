@@ -35,7 +35,7 @@ pub const X11VisualType = switch (platform_kind) {
 pub const Config = @import("Config.zig");
 pub const config = if (@hasDecl(root, "zin_config")) root.zin_config else .{};
 pub const ThreadId = config.ThreadId;
-pub const StaticWindowId = config.StaticWindowId;
+pub const WindowId = config.WindowId;
 
 pub const L = std.unicode.utf8ToUtf16LeStringLiteral;
 
@@ -53,7 +53,7 @@ pub const Connection = if (platform_kind == .x11) x11.Connection else struct {
     }
 };
 
-pub const staticWindow = platform.staticWindow;
+pub const window = platform.window;
 
 pub const DpiAwarenessError = error{
     NoDpiAwareness,
@@ -453,7 +453,7 @@ pub const DestroyedReason = enum {
     external,
 };
 
-pub fn Callback(window_id: StaticWindowId) type {
+pub fn Callback(window_id: WindowId) type {
     return makeTaggedUnion(
         &([_]Field{
             .{ .name = "close", .type = void },
@@ -496,7 +496,7 @@ pub const MaybeWin32Icon = struct {
     }
 };
 
-pub fn WindowClassDefinition(window_id: StaticWindowId) type {
+pub fn WindowClassDefinition(window_id: WindowId) type {
     return struct {
         callback: *const fn (Callback(window_id)) void,
         win32_name: [*:0]const u16,

@@ -125,56 +125,56 @@ pub const Connection = struct {
         _ = id;
         @panic("todo");
     }
-    fn staticWindowFromX11Id(self: *const Connection, window: x11.Window) ?zin.StaticWindowId {
-        const off = self.id_range.offset(@fromBackingInt(@intCast(@backingInt(window)))) orelse return null;
-        if (off >= static_window_count * fixed_ids_per_window) return null;
+    fn windowFromX11Id(self: *const Connection, x11_window: x11.Window) ?zin.WindowId {
+        const off = self.id_range.offset(@fromBackingInt(@intCast(@backingInt(x11_window)))) orelse return null;
+        if (off >= window_count * fixed_ids_per_window) return null;
         if (off % fixed_ids_per_window != @backingInt(FixedWindowObject.window)) return null;
         return @fromBackingInt(@intCast(@divTrunc(off, fixed_ids_per_window)));
     }
-    fn staticWindowFromResource(self: *const Connection, id: u32) ?zin.StaticWindowId {
+    fn windowFromResource(self: *const Connection, id: u32) ?zin.WindowId {
         const off = self.id_range.offset(@fromBackingInt(@intCast(id))) orelse return null;
-        if (off >= static_window_count * fixed_ids_per_window) return null;
+        if (off >= window_count * fixed_ids_per_window) return null;
         return @fromBackingInt(@intCast(@divTrunc(off, fixed_ids_per_window)));
     }
     fn drawableFromX11Id(self: *const Connection, id: u32) union(enum) {
         not_drawable,
-        static_window: zin.StaticWindowId,
-        static_pixmap: zin.StaticWindowId,
+        window: zin.WindowId,
+        pixmap: zin.WindowId,
     } {
         const off = self.id_range.offset(@fromBackingInt(@intCast(id))) orelse return .not_drawable;
-        if (off >= static_window_count * fixed_ids_per_window) return .not_drawable;
+        if (off >= window_count * fixed_ids_per_window) return .not_drawable;
         return switch (@as(FixedWindowObject, @fromBackingInt(@intCast(off % fixed_ids_per_window)))) {
-            .window => .{ .static_window = @fromBackingInt(@intCast(@divTrunc(off, fixed_ids_per_window))) },
+            .window => .{ .window = @fromBackingInt(@intCast(@divTrunc(off, fixed_ids_per_window))) },
             .graphics_context => .not_drawable,
-            .pixmap_0, .pixmap_1 => .{ .static_pixmap = @fromBackingInt(@intCast(@divTrunc(off, fixed_ids_per_window))) },
+            .pixmap_0, .pixmap_1 => .{ .pixmap = @fromBackingInt(@intCast(@divTrunc(off, fixed_ids_per_window))) },
             .present_event => .not_drawable,
         };
     }
 
-    pub fn staticWindowId(self: *const Connection, id: zin.StaticWindowId) x11.Window {
+    pub fn windowXid(self: *const Connection, id: zin.WindowId) x11.Window {
         return self.id_range.addAssumeCapacity(@as(u29, @backingInt(id)) * fixed_ids_per_window + @backingInt(FixedWindowObject.window)).window();
     }
-    pub fn staticWindowGc(self: *const Connection, id: zin.StaticWindowId) x11.GraphicsContext {
+    pub fn windowGc(self: *const Connection, id: zin.WindowId) x11.GraphicsContext {
         return self.id_range.addAssumeCapacity(@as(u29, @backingInt(id)) * fixed_ids_per_window + @backingInt(FixedWindowObject.graphics_context)).graphicsContext();
     }
-    pub fn staticWindowPixmaps(self: *const Connection, id: zin.StaticWindowId) [2]x11.Pixmap {
+    pub fn windowPixmaps(self: *const Connection, id: zin.WindowId) [2]x11.Pixmap {
         return .{
             self.id_range.addAssumeCapacity(@as(u29, @backingInt(id)) * fixed_ids_per_window + @backingInt(FixedWindowObject.pixmap_0)).pixmap(),
             self.id_range.addAssumeCapacity(@as(u29, @backingInt(id)) * fixed_ids_per_window + @backingInt(FixedWindowObject.pixmap_1)).pixmap(),
         };
     }
-    pub fn staticWindowPresentEventId(self: *const Connection, id: zin.StaticWindowId) u32 {
+    pub fn windowPresentEventId(self: *const Connection, id: zin.WindowId) u32 {
         return @backingInt(self.id_range.addAssumeCapacity(@as(u29, @backingInt(id)) * fixed_ids_per_window + @backingInt(FixedWindowObject.present_event)));
     }
 
     pub fn reserveId(self: *Connection) ?x11.Resource {
-        const resource = self.id_range.add(@intCast(static_window_count * fixed_ids_per_window + self.next_id_offset)) orelse return null;
+        const resource = self.id_range.add(@intCast(window_count * fixed_ids_per_window + self.next_id_offset)) orelse return null;
         self.next_id_offset += 1;
         return resource;
     }
     fn releaseId(self: *Connection, id: x11.Resource) void {
         const off = self.id_range.offset(id) orelse @panic("releaseId: id not in range");
-        const dynamic_offset = off - static_window_count * fixed_ids_per_window;
+        const dynamic_offset = off - window_count * fixed_ids_per_window;
         if (self.next_id_offset == dynamic_offset + 1) {
             self.next_id_offset = @intCast(dynamic_offset);
         } else {
@@ -326,7 +326,7 @@ pub fn connect(thread: zin.ThreadId, io: std.Io, environ: std.process.Environ, o
 
     const id_range = x11.IdRange.init(global.i.setup.resource_id_base, global.i.setup.resource_id_mask) catch
         return out_err.set(.{ .protocol_error = .id_range });
-    const needed_ids = static_window_count * fixed_ids_per_window;
+    const needed_ids = window_count * fixed_ids_per_window;
     if (id_range.capacity() < needed_ids) {
         log.err("X server id range capacity {} is less than needed {}", .{ id_range.capacity(), needed_ids });
         return out_err.set(.{ .protocol_error = .id_range_capacity });
@@ -526,18 +526,18 @@ fn readKeymapReply(source: *x11.Source, reply: x11.servermsg.Reply) !x11.keymap.
 fn writeQueuedWindows() error{WriteFailed}!void {
     const Op = struct {
         order: u32,
-        window_id: zin.StaticWindowId,
+        window_id: zin.WindowId,
         kind: enum { create, show, foreground },
         fn lessThan(_: void, a: @This(), b: @This()) bool {
             return a.order < b.order;
         }
     };
-    var ops: [static_window_count * 3]Op = undefined;
+    var ops: [window_count * 3]Op = undefined;
     var op_count: usize = 0;
-    for (&global.static_window_states, 0..) |*state, index| switch (state.*) {
+    for (&global.window_states, 0..) |*state, index| switch (state.*) {
         .not_created, .created, .server_destroyed, .destroyed => {},
         .queued => |*queued| {
-            const window_id: zin.StaticWindowId = @fromBackingInt(@intCast(index));
+            const window_id: zin.WindowId = @fromBackingInt(@intCast(index));
             ops[op_count] = .{ .order = queued.create_order, .window_id = window_id, .kind = .create };
             op_count += 1;
             if (queued.show_order) |order| {
@@ -551,23 +551,23 @@ fn writeQueuedWindows() error{WriteFailed}!void {
         },
     };
     std.sort.insertion(Op, ops[0..op_count], {}, Op.lessThan);
-    var replayed: [static_window_count]bool = @splat(false);
+    var replayed: [window_count]bool = @splat(false);
     for (ops[0..op_count]) |op| replayed[@backingInt(op.window_id)] = true;
     for (ops[0..op_count]) |op| switch (op.window_id) {
         inline else => |window_id| switch (op.kind) {
             .create => {
-                const queued = global.static_window_states[@backingInt(window_id)].queued;
-                try staticWindow(window_id).writeCreate(queued.size, queued.pos, &queued.platform, queued.damaged);
+                const queued = global.window_states[@backingInt(window_id)].queued;
+                try window(window_id).writeCreate(queued.size, queued.pos, &queued.platform, queued.damaged);
             },
-            .show => try staticWindow(window_id).window().writeMap(),
-            .foreground => try staticWindow(window_id).window().writeRaise(),
+            .show => try window(window_id).handle().writeMap(),
+            .foreground => try window(window_id).handle().writeRaise(),
         },
     };
     // after every queued request is written, the app can call back into zin
-    inline for (comptime std.meta.tags(zin.StaticWindowId)) |window_id| {
+    inline for (comptime std.meta.tags(zin.WindowId)) |window_id| {
         if (comptime window_id.getConfig().window_size_events) {
-            if (replayed[@backingInt(window_id)]) switch (global.static_window_states[@backingInt(window_id)]) {
-                .created => staticCallback(window_id)(.created),
+            if (replayed[@backingInt(window_id)]) switch (global.window_states[@backingInt(window_id)]) {
+                .created => windowCallback(window_id)(.created),
                 // the app destroyed it in an earlier window's .created
                 .destroyed => {},
                 .not_created, .queued, .server_destroyed => unreachable,
@@ -615,11 +615,11 @@ fn connectionClosed(conn: *const Connection, reason: error{ EndOfStream, Connect
 pub fn disconnect(thread: zin.ThreadId) void {
     enforceThread(thread);
     std.debug.assert(global.conn != null);
-    for (global.static_window_states, 0..) |state, index| switch (state) {
+    for (global.window_states, 0..) |state, index| switch (state) {
         .not_created, .destroyed => {},
         .queued, .created, .server_destroyed => std.debug.panic(
             "disconnect called while window {t} exists",
-            .{@as(zin.StaticWindowId, @fromBackingInt(@intCast(index)))},
+            .{@as(zin.WindowId, @fromBackingInt(@intCast(index)))},
         ),
     };
     global.onDisconnect();
@@ -787,8 +787,8 @@ fn sendDpiGetProperty(sink: *x11.RequestSink) error{WriteFailed}!u16 {
 const support_key_events = true;
 
 const support_dpi_events: bool = blk: {
-    for (0..@typeInfo(zin.StaticWindowId).@"enum".field_names.len) |window_id_int| {
-        const id: zin.StaticWindowId = @fromBackingInt(@intCast(window_id_int));
+    for (0..@typeInfo(zin.WindowId).@"enum".field_names.len) |window_id_int| {
+        const id: zin.WindowId = @fromBackingInt(@intCast(window_id_int));
         if (id.getConfig().dpi_events) break :blk true;
     }
     break :blk false;
@@ -834,7 +834,7 @@ const Window = struct {
     }
 };
 
-const static_window_count = @typeInfo(zin.StaticWindowId).@"enum".field_names.len;
+const window_count = @typeInfo(zin.WindowId).@"enum".field_names.len;
 
 pub const min_timer_id_int = 0;
 
@@ -855,32 +855,32 @@ pub const global = struct {
         pub var socket_writer: std.Io.net.Stream.Writer = undefined;
     };
 
-    var static_callbacks: [static_window_count]?*const anyopaque = @splat(null);
-    var static_window_states: [static_window_count]WindowState = @splat(.not_created);
+    var callbacks: [window_count]?*const anyopaque = @splat(null);
+    var window_states: [window_count]WindowState = @splat(.not_created);
     /// Set when a window is destroyed, to the last request sent then.
     /// Errors for the window's ids up to it are races, including after the
     /// app creates the window again.
-    var race_errors_through: [static_window_count]?u16 = @splat(null);
+    var race_errors_through: [window_count]?u16 = @splat(null);
     var next_queue_order: u32 = 0;
-    var static_window_custom_states: StaticWindowCustomStates = .{};
+    var window_custom_states: WindowCustomStates = .{};
 
-    pub fn staticWindowCustomState(comptime window_id: zin.StaticWindowId) *StaticWindowCustomState(window_id) {
-        return &@field(static_window_custom_states, @tagName(window_id));
+    pub fn windowCustomState(comptime window_id: zin.WindowId) *WindowCustomState(window_id) {
+        return &@field(window_custom_states, @tagName(window_id));
     }
     pub fn onConnected() void {
-        static_window_states = @splat(.not_created);
+        window_states = @splat(.not_created);
         race_errors_through = @splat(null);
         next_queue_order = 0;
-        inline for (0..static_window_count) |window_id_int| {
-            const state = staticWindowCustomState(@fromBackingInt(@intCast(window_id_int)));
+        inline for (0..window_count) |window_id_int| {
+            const state = windowCustomState(@fromBackingInt(@intCast(window_id_int)));
             state.onConnected();
         }
     }
     pub fn onDisconnect() void {
-        static_window_states = @splat(.not_created);
+        window_states = @splat(.not_created);
         race_errors_through = @splat(null);
-        inline for (0..static_window_count) |window_id_int| {
-            const state = staticWindowCustomState(@fromBackingInt(@intCast(window_id_int)));
+        inline for (0..window_count) |window_id_int| {
+            const state = windowCustomState(@fromBackingInt(@intCast(window_id_int)));
             state.onDisconnect();
         }
     }
@@ -933,12 +933,12 @@ fn nextQueueOrder() u32 {
     return global.next_queue_order;
 }
 
-fn eventWindow(window: x11.Window) ?zin.StaticWindowId {
-    const window_id = global.conn.?.staticWindowFromX11Id(window) orelse {
-        log.debug("ignoring X11 event for window {} zin did not create", .{@backingInt(window)});
+fn eventWindow(x11_window: x11.Window) ?zin.WindowId {
+    const window_id = global.conn.?.windowFromX11Id(x11_window) orelse {
+        log.debug("ignoring X11 event for window {} zin did not create", .{@backingInt(x11_window)});
         return null;
     };
-    return switch (global.static_window_states[@backingInt(window_id)]) {
+    return switch (global.window_states[@backingInt(window_id)]) {
         .created => window_id,
         // events still in flight when the app destroyed it
         .destroyed => null,
@@ -973,33 +973,33 @@ fn readEvent(source: *x11.Source, comptime category: x11.ServerMsgCategory) !@fi
 }
 
 /// Something other than the app destroyed the window.
-fn onServerDestroyed(comptime window_id: zin.StaticWindowId) error{WriteFailed}!void {
-    const created = global.static_window_states[@backingInt(window_id)].created;
+fn onServerDestroyed(comptime window_id: zin.WindowId) error{WriteFailed}!void {
+    const created = global.window_states[@backingInt(window_id)].created;
     // the pixmaps may never have been created, so their frees can fail too
     try freeWindowResources(window_id, created.presenter != null);
     global.race_errors_through[@backingInt(window_id)] = global.conn.?.sink.sequence;
     if (window_id.getConfig().destroyed_events) {
-        global.static_window_states[@backingInt(window_id)] = .not_created;
-        global.staticWindowCustomState(window_id).onDestroyed();
-        staticCallback(window_id)(.{ .destroyed = .external });
+        global.window_states[@backingInt(window_id)] = .not_created;
+        global.windowCustomState(window_id).onDestroyed();
+        windowCallback(window_id)(.{ .destroyed = .external });
     } else {
         log.info("X11 window {t} was destroyed by another client (enable destroyed_events to be told)", .{window_id});
-        global.static_window_states[@backingInt(window_id)] = .server_destroyed;
+        global.window_states[@backingInt(window_id)] = .server_destroyed;
     }
 }
 
 /// Frees the resources zin creates with a window, which outlive it.
-fn freeWindowResources(comptime window_id: zin.StaticWindowId, has_pixmaps: bool) error{WriteFailed}!void {
+fn freeWindowResources(comptime window_id: zin.WindowId, has_pixmaps: bool) error{WriteFailed}!void {
     const conn = &global.conn.?;
     if (!try conn.canWrite()) return;
     if (has_pixmaps) {
-        for (conn.staticWindowPixmaps(window_id)) |pixmap| {
+        for (conn.windowPixmaps(window_id)) |pixmap| {
             conn.sink.FreePixmap(pixmap) catch |e| return conn.teeWriteError(e);
         }
     }
-    conn.sink.FreeGc(gcFromWindow(conn.staticWindowId(window_id))) catch |e| return conn.teeWriteError(e);
+    conn.sink.FreeGc(gcFromWindow(conn.windowXid(window_id))) catch |e| return conn.teeWriteError(e);
 }
-fn StaticWindowCustomState(window_id: zin.StaticWindowId) type {
+fn WindowCustomState(window_id: zin.WindowId) type {
     return struct {
         client_size: if (window_id.getConfig().window_size_events)
             zin.XY(i32)
@@ -1023,24 +1023,24 @@ fn StaticWindowCustomState(window_id: zin.StaticWindowId) type {
         }
     };
 }
-const StaticWindowCustomStates = blk: {
-    var types: [static_window_count]type = undefined;
-    var attrs: [static_window_count]std.lang.Type.Struct.FieldAttributes = undefined;
-    for (&types, &attrs, std.meta.tags(zin.StaticWindowId)) |*T, *attr, window_id| {
-        T.* = StaticWindowCustomState(window_id);
-        attr.* = .{ .default_value_ptr = &(StaticWindowCustomState(window_id){}) };
+const WindowCustomStates = blk: {
+    var types: [window_count]type = undefined;
+    var attrs: [window_count]std.lang.Type.Struct.FieldAttributes = undefined;
+    for (&types, &attrs, std.meta.tags(zin.WindowId)) |*T, *attr, window_id| {
+        T.* = WindowCustomState(window_id);
+        attr.* = .{ .default_value_ptr = &(WindowCustomState(window_id){}) };
     }
-    break :blk @Struct(.auto, null, std.meta.fieldNames(zin.StaticWindowId), &types, &attrs);
+    break :blk @Struct(.auto, null, std.meta.fieldNames(zin.WindowId), &types, &attrs);
 };
 
-const StaticWindowAndTimerId = blk: {
-    var types: [static_window_count]type = undefined;
-    var attrs: [static_window_count]std.lang.Type.Union.FieldAttributes = undefined;
-    for (&types, &attrs, std.meta.tags(zin.StaticWindowId)) |*T, *attr, window_id| {
+const WindowAndTimerId = blk: {
+    var types: [window_count]type = undefined;
+    var attrs: [window_count]std.lang.Type.Union.FieldAttributes = undefined;
+    for (&types, &attrs, std.meta.tags(zin.WindowId)) |*T, *attr, window_id| {
         T.* = window_id.getConfig().TimerId();
         attr.* = .{ .@"align" = if (T.* == noreturn) 1 else null };
     }
-    break :blk @Union(.auto, zin.StaticWindowId, std.meta.fieldNames(zin.StaticWindowId), &types, &attrs);
+    break :blk @Union(.auto, zin.WindowId, std.meta.fieldNames(zin.WindowId), &types, &attrs);
 };
 
 const Timer = struct {
@@ -1082,20 +1082,20 @@ pub fn x11Source() !*x11.Source {
     return &global.conn.?.source;
 }
 
-fn staticCallback(comptime window_id: zin.StaticWindowId) *const fn (zin.Callback(window_id)) void {
-    return @ptrCast(@alignCast(global.static_callbacks[@backingInt(window_id)].?));
+fn windowCallback(comptime window_id: zin.WindowId) *const fn (zin.Callback(window_id)) void {
+    return @ptrCast(@alignCast(global.callbacks[@backingInt(window_id)].?));
 }
 
-pub fn staticWindow(window_id: zin.StaticWindowId) type {
+pub fn window(window_id: zin.WindowId) type {
     const config = window_id.getConfig();
 
     return struct {
         const Self = @This();
 
-        fn window() Window {
+        fn handle() Window {
             return .{
-                .id = global.conn.?.staticWindowId(window_id),
-                .callback = global.static_callbacks[@backingInt(window_id)].?,
+                .id = global.conn.?.windowXid(window_id),
+                .callback = global.callbacks[@backingInt(window_id)].?,
             };
         }
 
@@ -1104,19 +1104,19 @@ pub fn staticWindow(window_id: zin.StaticWindowId) type {
             runtime_config: zin.WindowClassRuntimeConfig,
         ) void {
             _ = runtime_config;
-            std.debug.assert(global.static_callbacks[@backingInt(window_id)] == null);
-            global.static_callbacks[@backingInt(window_id)] = @ptrCast(def.callback);
+            std.debug.assert(global.callbacks[@backingInt(window_id)] == null);
+            global.callbacks[@backingInt(window_id)] = @ptrCast(def.callback);
         }
         pub fn unregisterClass() void {
-            std.debug.assert(global.static_callbacks[@backingInt(window_id)] != null);
+            std.debug.assert(global.callbacks[@backingInt(window_id)] != null);
             switch (state().*) {
                 .not_created, .destroyed => {},
                 .queued, .created, .server_destroyed => @panic("unregisterClass called while its window exists"),
             }
-            global.static_callbacks[@backingInt(window_id)] = null;
+            global.callbacks[@backingInt(window_id)] = null;
         }
         fn state() *WindowState {
-            return &global.static_window_states[@backingInt(window_id)];
+            return &global.window_states[@backingInt(window_id)];
         }
         fn panicIfErrorReturned() void {
             if (global.conn.?.status == .error_returned) @panic("the X11 connection failed, the app must disconnect");
@@ -1130,7 +1130,7 @@ pub fn staticWindow(window_id: zin.StaticWindowId) type {
         }
         pub fn create(opt: zin.CreateWindowOptions) zin.CreateWindowError!void {
             panicIfErrorReturned();
-            if (global.static_callbacks[@backingInt(window_id)] == null) @panic("create called before registerClass");
+            if (global.callbacks[@backingInt(window_id)] == null) @panic("create called before registerClass");
             switch (state().*) {
                 .not_created => {},
                 .queued, .created, .server_destroyed => @panic("create called on a window that's already created"),
@@ -1148,7 +1148,7 @@ pub fn staticWindow(window_id: zin.StaticWindowId) type {
                 return;
             }
             try writeCreate(opt.size, opt.pos, &opt.platform, false);
-            if (comptime window_id.getConfig().window_size_events) staticCallback(window_id)(.created);
+            if (comptime window_id.getConfig().window_size_events) windowCallback(window_id)(.created);
         }
         fn writeCreate(
             size_init: zin.WindowSizeInit,
@@ -1158,9 +1158,9 @@ pub fn staticWindow(window_id: zin.StaticWindowId) type {
         ) error{WriteFailed}!void {
             const bg = global.conn.?.x11FromRgb(config.background);
             const size = windowPixelSizeFromInit(size_init, global.conn.?.state.ready.dpi_scale);
-            try createWindow(&config, size, pos, bg, global.conn.?.staticWindowId(window_id), platform);
+            try createWindow(&config, size, pos, bg, global.conn.?.windowXid(window_id), platform);
             state().* = .{ .created = .{ .size = size, .damaged = damaged } };
-            if (comptime window_id.getConfig().window_size_events) global.staticWindowCustomState(window_id).client_size = size;
+            if (comptime window_id.getConfig().window_size_events) global.windowCustomState(window_id).client_size = size;
         }
         /// The window can't be created again, hide it instead to show it
         /// again later.
@@ -1178,7 +1178,7 @@ pub fn staticWindow(window_id: zin.StaticWindowId) type {
                     };
                     if (global.conn.?.status == .running) {
                         global.conn.?.sink.DestroyWindow(
-                            global.conn.?.staticWindowId(window_id),
+                            global.conn.?.windowXid(window_id),
                         ) catch |e| global.conn.?.setWriteError(e);
                     }
                     // requests sent before the server gets the DestroyWindow can fail
@@ -1186,8 +1186,8 @@ pub fn staticWindow(window_id: zin.StaticWindowId) type {
                 },
             }
             state().* = .destroyed;
-            global.staticWindowCustomState(window_id).onDestroyed();
-            if (comptime window_id.getConfig().destroyed_events) staticCallback(window_id)(.{ .destroyed = .app });
+            global.windowCustomState(window_id).onDestroyed();
+            if (comptime window_id.getConfig().destroyed_events) windowCallback(window_id)(.{ .destroyed = .app });
         }
         pub fn getClientSize() zin.XY(i32) {
             if (!window_id.getConfig().window_size_events) @compileError("getClientSize disabled because window_size_events is false");
@@ -1197,7 +1197,7 @@ pub fn staticWindow(window_id: zin.StaticWindowId) type {
                 .queued => @panic("getClientSize called before the window's .created callback"),
                 .created, .server_destroyed => {},
             }
-            return global.staticWindowCustomState(window_id).client_size;
+            return global.windowCustomState(window_id).client_size;
         }
         pub fn show() void {
             panicIfErrorReturned();
@@ -1208,7 +1208,7 @@ pub fn staticWindow(window_id: zin.StaticWindowId) type {
                     queued.show_order = nextQueueOrder();
                 },
                 // status has it, mainLoop returns it
-                .created => window().writeMap() catch |err| switch (err) {
+                .created => handle().writeMap() catch |err| switch (err) {
                     error.WriteFailed => {},
                 },
                 .server_destroyed => {},
@@ -1221,7 +1221,7 @@ pub fn staticWindow(window_id: zin.StaticWindowId) type {
                 .not_created, .destroyed => unreachable,
                 .queued => |*queued| queued.show_order = null,
                 // status has it, mainLoop returns it
-                .created => window().writeUnmap() catch |err| switch (err) {
+                .created => handle().writeUnmap() catch |err| switch (err) {
                     error.WriteFailed => {},
                 },
                 .server_destroyed => {},
@@ -1236,7 +1236,7 @@ pub fn staticWindow(window_id: zin.StaticWindowId) type {
                 .not_created, .destroyed => unreachable,
                 .queued => |*queued| queued.foreground_order = nextQueueOrder(),
                 // status has it, mainLoop returns it
-                .created => window().writeRaise() catch |err| switch (err) {
+                .created => handle().writeRaise() catch |err| switch (err) {
                     error.WriteFailed => {},
                 },
                 .server_destroyed => {},
@@ -1258,7 +1258,7 @@ pub fn staticWindow(window_id: zin.StaticWindowId) type {
         pub fn startTimerNanos(id: window_id.getConfig().TimerId(), nanos: u64) void {
             panicIfErrorReturned();
             panicIfAppDoesntHave("startTimer");
-            const timers = &global.staticWindowCustomState(window_id).timers;
+            const timers = &global.windowCustomState(window_id).timers;
             timers[zin.intFromTimerId(usize, window_id.getConfig().TimerId(), id)] = .{
                 .start = .now(global.i.socket_reader.io, .awake),
                 .duration_nanos = nanos,
@@ -1489,19 +1489,19 @@ fn mouseScrollFromMsg(detail: u8) ?zin.XY(f32) {
     };
 }
 
-fn drawStaticWindow(comptime window_id: zin.StaticWindowId) error{WriteFailed}!enum { rendered, not_ready } {
+fn drawWindow(comptime window_id: zin.WindowId) error{WriteFailed}!enum { rendered, not_ready } {
     if (!try global.conn.?.canWrite()) return .not_ready;
-    const created = &global.static_window_states[@backingInt(window_id)].created;
+    const created = &global.window_states[@backingInt(window_id)].created;
     const config = window_id.getConfig();
-    const window = global.conn.?.staticWindowId(window_id);
+    const xid = global.conn.?.windowXid(window_id);
 
     if (created.presenter == null) {
         created.presenter = .{
             .opcode_base = global.conn.?.state.ready.present_opcode_base,
             .depth = global.conn.?.depth,
-            .window_id = window,
-            .event_id = global.conn.?.staticWindowPresentEventId(window_id),
-            .pixmaps = global.conn.?.staticWindowPixmaps(window_id),
+            .window_id = xid,
+            .event_id = global.conn.?.windowPresentEventId(window_id),
+            .pixmaps = global.conn.?.windowPixmaps(window_id),
         };
         created.presenter.?.init(&global.conn.?.sink, @intCast(created.size.x), @intCast(created.size.y)) catch |e|
             return global.conn.?.teeWriteError(e);
@@ -1511,16 +1511,16 @@ fn drawStaticWindow(comptime window_id: zin.StaticWindowId) error{WriteFailed}!e
     created.damaged = false;
 
     var text_id_check: zin.TextIdCheck(config.TextId) = .{};
-    staticCallback(window_id)(.{ .draw = .{
-        .window = window,
+    windowCallback(window_id)(.{ .draw = .{
+        .window = xid,
         .pixmap = back_pixmap,
         .text_id_check = &text_id_check,
-        .client_size = if (config.window_size_events) global.staticWindowCustomState(window_id).client_size else {},
+        .client_size = if (config.window_size_events) global.windowCustomState(window_id).client_size else {},
         .background = if (comptime config.dynamic_background) config.background else {},
     } });
     if (!try global.conn.?.canWrite()) return .rendered;
 
-    switch (global.static_window_states[@backingInt(window_id)]) {
+    switch (global.window_states[@backingInt(window_id)]) {
         .created => |*still_created| still_created.presenter.?.endFrame(&global.conn.?.sink) catch |e|
             return global.conn.?.teeWriteError(e),
         // the app destroyed it while drawing
@@ -1534,24 +1534,24 @@ fn drawStaticWindow(comptime window_id: zin.StaticWindowId) error{WriteFailed}!e
 /// damaged ones. Returns how many it drew.
 pub fn x11UpdateWindows() error{WriteFailed}!usize {
     var update_count: usize = 0;
-    inline for (comptime std.meta.tags(zin.StaticWindowId)) |window_id| {
+    inline for (comptime std.meta.tags(zin.WindowId)) |window_id| {
         // the app quit, it gets no more callbacks
         if (global.conn.?.status == .quit_requested) return update_count;
         if (window_id.getConfig().window_size_events) {
-            switch (global.static_window_states[@backingInt(window_id)]) {
+            switch (global.window_states[@backingInt(window_id)]) {
                 .not_created, .queued, .server_destroyed, .destroyed => {},
                 .created => |created| {
-                    const client_size = &global.staticWindowCustomState(window_id).client_size;
+                    const client_size = &global.windowCustomState(window_id).client_size;
                     if (client_size.x != created.size.x or client_size.y != created.size.y) {
                         client_size.* = created.size;
-                        staticCallback(window_id)(.{ .window_size = created.size });
+                        windowCallback(window_id)(.{ .window_size = created.size });
                     }
                 },
             }
         }
-        switch (global.static_window_states[@backingInt(window_id)]) {
+        switch (global.window_states[@backingInt(window_id)]) {
             .not_created, .queued, .server_destroyed, .destroyed => {},
-            .created => |created| if (created.damaged) switch (try drawStaticWindow(window_id)) {
+            .created => |created| if (created.damaged) switch (try drawWindow(window_id)) {
                 .rendered => update_count += 1,
                 .not_ready => {},
             },
@@ -1681,10 +1681,10 @@ fn pollResult(count: usize) PollResult {
 const Timeout = union(enum) {
     none,
     nanos: u64,
-    expired: StaticWindowAndTimerId,
-    pub fn initExpired(comptime window_id: zin.StaticWindowId, timer_id: window_id.getConfig().TimerId()) Timeout {
+    expired: WindowAndTimerId,
+    pub fn initExpired(comptime window_id: zin.WindowId, timer_id: window_id.getConfig().TimerId()) Timeout {
         return switch (window_id) {
-            inline else => |case_window_id| .{ .expired = @unionInit(StaticWindowAndTimerId, @tagName(case_window_id), timer_id) },
+            inline else => |case_window_id| .{ .expired = @unionInit(WindowAndTimerId, @tagName(case_window_id), timer_id) },
         };
     }
 };
@@ -1707,8 +1707,8 @@ fn debugPanic(comptime fmt: []const u8, args: anytype) void {
 
 fn getTimerMinTimeout(maybe_now_ref: *?std.Io.Timestamp) Timeout {
     var maybe_min_nanos: ?u64 = null;
-    inline for (comptime std.meta.tags(zin.StaticWindowId)) |window_id| {
-        const timers = &global.staticWindowCustomState(window_id).timers;
+    inline for (comptime std.meta.tags(zin.WindowId)) |window_id| {
+        const timers = &global.windowCustomState(window_id).timers;
         for (timers, 0..) |maybe_timer, timer_index| {
             const timer = maybe_timer orelse continue;
             const diff_nanos: u64 = @intCast(timer.start.durationTo(resolveNow(maybe_now_ref)).toNanoseconds());
@@ -1758,7 +1758,7 @@ fn mainLoopInner() !void {
 
         var maybe_now: ?std.Io.Timestamp = null;
         const timer: union(enum) {
-            expired: StaticWindowAndTimerId,
+            expired: WindowAndTimerId,
             wait_nanos: ?u64,
         } = switch (getTimerMinTimeout(&maybe_now)) {
             .none => .{ .wait_nanos = null },
@@ -1766,7 +1766,7 @@ fn mainLoopInner() !void {
             .expired => |expired| .{ .expired = expired },
         };
 
-        const expired: StaticWindowAndTimerId = blk_expired: switch (timer) {
+        const expired: WindowAndTimerId = blk_expired: switch (timer) {
             .wait_nanos => |timeout_nanos| {
                 if (check_windows) {
                     _ = try x11UpdateWindows();
@@ -1789,7 +1789,7 @@ fn mainLoopInner() !void {
         };
         switch (expired) {
             inline else => |timer_id, window_id| switch (@typeInfo(@TypeOf(timer_id))) {
-                .void => staticCallback(window_id)(.{ .timer = {} }),
+                .void => windowCallback(window_id)(.{ .timer = {} }),
                 .@"enum" => {
                     @panic("todo");
                 },
@@ -1852,9 +1852,9 @@ pub fn x11HandleMessage(source: *x11.Source, msg_kind: x11.ServerMsgKind) !void 
                 .window, .pixmap, .drawable, .gcontext => true,
                 else => false,
             };
-            if (resource_error) if (global.conn.?.staticWindowFromResource(err.generic)) |window_id| {
+            if (resource_error) if (global.conn.?.windowFromResource(err.generic)) |window_id| {
                 const index = @backingInt(window_id);
-                const race = switch (global.static_window_states[index]) {
+                const race = switch (global.window_states[index]) {
                     // zin sends nothing for it and the app wasn't told, so
                     // every error is for a request sent before the destroy
                     .server_destroyed => true,
@@ -1899,12 +1899,12 @@ pub fn x11HandleMessage(source: *x11.Source, msg_kind: x11.ServerMsgKind) !void 
                         if (maybe_scale) |scale| {
                             ready.dpi_scale = .{ .val = scale };
                             if (old.val != scale) {
-                                inline for (comptime std.meta.tags(zin.StaticWindowId)) |window_id| {
+                                inline for (comptime std.meta.tags(zin.WindowId)) |window_id| {
                                     if (global.conn.?.status == .quit_requested) return;
                                     if (window_id.getConfig().dpi_events) {
-                                        switch (global.static_window_states[@backingInt(window_id)]) {
+                                        switch (global.window_states[@backingInt(window_id)]) {
                                             .not_created, .destroyed => {},
-                                            .queued, .created, .server_destroyed => staticCallback(window_id)(.dpi_change),
+                                            .queued, .created, .server_destroyed => windowCallback(window_id)(.dpi_change),
                                         }
                                     }
                                 }
@@ -1939,7 +1939,7 @@ pub fn x11HandleMessage(source: *x11.Source, msg_kind: x11.ServerMsgKind) !void 
             switch (w) {
                 inline else => |window_id| if (window_id.getConfig().key_events) {
                     if (global.conn.?.state.ready.keymap.getKeysym(event.keycode, event.state.mod())) |keysym| {
-                        staticCallback(window_id)(.{ .key = keyFromX11(
+                        windowCallback(window_id)(.{ .key = keyFromX11(
                             if (kind == .KeyPress) .down else .up,
                             event.keycode,
                             event.state,
@@ -1958,7 +1958,7 @@ pub fn x11HandleMessage(source: *x11.Source, msg_kind: x11.ServerMsgKind) !void 
             if (mouseScrollFromMsg(event.button)) |scroll| {
                 switch (w) {
                     inline else => |window_id| if (window_id.getConfig().mouse_events) {
-                        staticCallback(window_id)(.{ .mouse = .{
+                        windowCallback(window_id)(.{ .mouse = .{
                             .position = pos,
                             .kind = .{ .scroll = scroll },
                             .down = .{
@@ -1977,7 +1977,7 @@ pub fn x11HandleMessage(source: *x11.Source, msg_kind: x11.ServerMsgKind) !void 
             };
             switch (w) {
                 inline else => |window_id| if (window_id.getConfig().mouse_events) {
-                    staticCallback(window_id)(.{ .mouse = .{
+                    windowCallback(window_id)(.{ .mouse = .{
                         .position = pos,
                         .kind = .{ .button = .{ .id = button_id, .state = .down } },
                         .down = .{
@@ -2000,7 +2000,7 @@ pub fn x11HandleMessage(source: *x11.Source, msg_kind: x11.ServerMsgKind) !void 
             };
             switch (w) {
                 inline else => |window_id| if (window_id.getConfig().mouse_events) {
-                    staticCallback(window_id)(.{ .mouse = .{
+                    windowCallback(window_id)(.{ .mouse = .{
                         .position = .{ .x = @intCast(event.event_x), .y = @intCast(event.event_y) },
                         .kind = .{ .button = .{ .id = button_id, .state = .up } },
                         .down = .{
@@ -2017,7 +2017,7 @@ pub fn x11HandleMessage(source: *x11.Source, msg_kind: x11.ServerMsgKind) !void 
             const w = eventWindow(event.event) orelse return;
             switch (w) {
                 inline else => |window_id| if (window_id.getConfig().mouse_events) {
-                    staticCallback(window_id)(.{ .mouse = .{
+                    windowCallback(window_id)(.{ .mouse = .{
                         .position = .{ .x = @intCast(event.event_x), .y = @intCast(event.event_y) },
                         .kind = .move,
                         .down = .{
@@ -2032,7 +2032,7 @@ pub fn x11HandleMessage(source: *x11.Source, msg_kind: x11.ServerMsgKind) !void 
         .Expose => {
             const event = try readEvent(source, .Expose);
             const w = eventWindow(event.window) orelse return;
-            global.static_window_states[@backingInt(w)].created.damaged = true;
+            global.window_states[@backingInt(w)].created.damaged = true;
         },
         .MappingNotify => {
             const send_event = source.sendEvent();
@@ -2107,7 +2107,7 @@ pub fn x11HandleMessage(source: *x11.Source, msg_kind: x11.ServerMsgKind) !void 
             const protocol = std.mem.readInt(u32, event.data[0..4], builtin.cpu.arch.endian());
             if (event.format == 32 and event.type == global.conn.?.state.ready.wm_protocols and protocol == @backingInt(global.conn.?.state.ready.wm_delete_window)) {
                 switch (w) {
-                    inline else => |window_id| staticCallback(window_id)(.close),
+                    inline else => |window_id| windowCallback(window_id)(.close),
                 }
             } else log.debug("ignoring X11 ClientMessage type={} format={}", .{ @backingInt(event.type), event.format });
         },
@@ -2119,7 +2119,7 @@ pub fn x11HandleMessage(source: *x11.Source, msg_kind: x11.ServerMsgKind) !void 
             if (send_event) return;
             if (event.event != event.window) return;
             const w = eventWindow(event.window) orelse return;
-            const created = &global.static_window_states[@backingInt(w)].created;
+            const created = &global.window_states[@backingInt(w)].created;
             if (event.width == created.size.x and event.height == created.size.y) return;
             created.size = .{ .x = event.width, .y = event.height };
             if (created.presenter) |*presenter| {
@@ -2183,9 +2183,9 @@ pub fn x11HandleMessage(source: *x11.Source, msg_kind: x11.ServerMsgKind) !void 
     }
 }
 
-fn eventPresenter(window: x11.Window) ?*x11.Presenter {
-    const w = eventWindow(window) orelse return null;
-    const created = &global.static_window_states[@backingInt(w)].created;
+fn eventPresenter(x11_window: x11.Window) ?*x11.Presenter {
+    const w = eventWindow(x11_window) orelse return null;
+    const created = &global.window_states[@backingInt(w)].created;
     if (created.presenter) |*presenter| return presenter;
     log.debug("ignoring Present event for window {t}, which has no presenter", .{w});
     return null;
@@ -2216,7 +2216,7 @@ pub const PolygonPoint = struct {
     }
 };
 
-pub fn Draw(window_id: zin.StaticWindowId) type {
+pub fn Draw(window_id: zin.WindowId) type {
     return struct {
         window: x11.Window,
         pixmap: x11.Pixmap,
@@ -2238,7 +2238,7 @@ pub fn Draw(window_id: zin.StaticWindowId) type {
         }
 
         fn shouldDraw() bool {
-            switch (global.static_window_states[@backingInt(window_id)]) {
+            switch (global.window_states[@backingInt(window_id)]) {
                 .created => {},
                 .destroyed => @panic("drawing on a window the app destroyed"),
                 .not_created, .queued, .server_destroyed => @panic("drawing outside the window's draw callback"),

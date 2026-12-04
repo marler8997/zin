@@ -14,7 +14,7 @@ const win32 = zin.platform.win32;
 
 pub const zin_config: zin.Config = .{
     .ThreadId = enum { main },
-    .StaticWindowId = StaticWindowId,
+    .WindowId = WindowId,
     .x11_on_unhandled_reply = onUnhandledReply,
 };
 var unhandled_reply: enum { ignore, quit } = .ignore;
@@ -40,12 +40,12 @@ fn log(
     std.log.defaultLog(level, scope, format, args);
 }
 
-const StaticWindowId = enum {
+const WindowId = enum {
     /// has every event
     a,
     /// has no events, so it isn't told when the server destroys it
     b,
-    pub fn getConfig(self: StaticWindowId) zin.WindowConfigData {
+    pub fn getConfig(self: WindowId) zin.WindowConfigData {
         return switch (self) {
             .a => .{
                 .thread = .main,
@@ -88,15 +88,15 @@ const server_io = (&server_threaded).io();
 // the callbacks zin made
 // --------------------------------------------------------------------------------
 const Logged = union(enum) {
-    created: StaticWindowId,
-    close: StaticWindowId,
-    draw: StaticWindowId,
-    window_size: struct { StaticWindowId, zin.XY(i32) },
-    key: StaticWindowId,
-    mouse: StaticWindowId,
-    timer: StaticWindowId,
-    dpi_change: StaticWindowId,
-    destroyed: struct { StaticWindowId, zin.DestroyedReason },
+    created: WindowId,
+    close: WindowId,
+    draw: WindowId,
+    window_size: struct { WindowId, zin.XY(i32) },
+    key: WindowId,
+    mouse: WindowId,
+    timer: WindowId,
+    dpi_change: WindowId,
+    destroyed: struct { WindowId, zin.DestroyedReason },
 };
 const callback_log = struct {
     var entries: [64]Logged = undefined;
@@ -184,17 +184,17 @@ const min_keycode = 8;
 const max_keycode = 255;
 const keycode_a = 38;
 
-/// The ids zin uses for each static window: 5 per window, the window first.
-fn windowXid(window_id: StaticWindowId) u32 {
+/// The ids zin uses for each window: 5 per window, the window first.
+fn windowXid(window_id: WindowId) u32 {
     return resource_id_base + @as(u32, @backingInt(window_id)) * 5;
 }
-fn gcXid(window_id: StaticWindowId) u32 {
+fn gcXid(window_id: WindowId) u32 {
     return windowXid(window_id) + 1;
 }
-fn pixmapXid(window_id: StaticWindowId, index: u1) u32 {
+fn pixmapXid(window_id: WindowId, index: u1) u32 {
     return windowXid(window_id) + 2 + index;
 }
-fn presentEventXid(window_id: StaticWindowId) u32 {
+fn presentEventXid(window_id: WindowId) u32 {
     return windowXid(window_id) + 4;
 }
 
@@ -486,7 +486,7 @@ const FakeServer = struct {
             .{ .offset = 8, .value = .{ .u32 = 23 } }, // RESOURCE_MANAGER
         });
     }
-    fn presentComplete(server: *FakeServer, sequence: u16, window_id: StaticWindowId, serial: u32) void {
+    fn presentComplete(server: *FakeServer, sequence: u16, window_id: WindowId, serial: u32) void {
         var msg: [40]u8 = @splat(0);
         msg[0] = 35; // GenericEvent
         msg[1] = present_opcode;
@@ -499,7 +499,7 @@ const FakeServer = struct {
         server.write(&msg);
         server.flush();
     }
-    fn presentIdle(server: *FakeServer, sequence: u16, window_id: StaticWindowId, serial: u32, pixmap: u1) void {
+    fn presentIdle(server: *FakeServer, sequence: u16, window_id: WindowId, serial: u32, pixmap: u1) void {
         var msg: [32]u8 = @splat(0);
         msg[0] = 35; // GenericEvent
         msg[1] = present_opcode;
@@ -720,10 +720,10 @@ const default_create: zin.CreateWindowOptions = .{
     .size = .{ .client_points = .{ .x = 300, .y = 200 } },
     .pos = null,
 };
-fn createAndExpect(server: *FakeServer, window_id: StaticWindowId) Request {
+fn createAndExpect(server: *FakeServer, window_id: WindowId) Request {
     const log_len = callback_log.len;
     switch (window_id) {
-        inline else => |w| zin.staticWindow(w).create(default_create) catch @panic("create failed"),
+        inline else => |w| zin.window(w).create(default_create) catch @panic("create failed"),
     }
     // once setup is done, create calls .created before it returns
     switch (window_id) {
@@ -760,11 +760,11 @@ fn testSetupIsPipelined() void {
     // connect returned before any reply was sent
     const setup_requests = server.expectSetupRequests();
 
-    zin.staticWindow(.a).create(default_create) catch unreachable;
-    zin.staticWindow(.a).show();
-    zin.staticWindow(.b).create(default_create) catch unreachable;
-    zin.staticWindow(.b).show();
-    zin.staticWindow(.a).foreground();
+    zin.window(.a).create(default_create) catch unreachable;
+    zin.window(.a).show();
+    zin.window(.b).create(default_create) catch unreachable;
+    zin.window(.b).show();
+    zin.window(.a).foreground();
     clientFlush();
     server.expectNoRequests();
 
@@ -793,10 +793,10 @@ fn testSetupIsPipelined() void {
     callback_log.clear();
     clientUpdate();
     callback_log.expect(&.{});
-    expectSize(zin.staticWindow(.a).getClientSize(), .{ .x = 600, .y = 400 });
+    expectSize(zin.window(.a).getClientSize(), .{ .x = 600, .y = 400 });
 
-    zin.staticWindow(.a).destroy();
-    zin.staticWindow(.b).destroy();
+    zin.window(.a).destroy();
+    zin.window(.b).destroy();
     disconnect(&server);
 }
 
@@ -806,8 +806,8 @@ fn testEventsForDestroyedWindowAreDropped() void {
     var server: FakeServer = undefined;
     connectReady(&server, .{});
     const create = createAndExpect(&server, .a);
-    zin.staticWindow(.a).show();
-    zin.staticWindow(.a).destroy();
+    zin.window(.a).show();
+    zin.window(.a).destroy();
     clientFlush();
     const requests = server.expectRequests(&.{ Opcode.MapWindow, Opcode.FreeGC, Opcode.DestroyWindow });
     callback_log.clear();
@@ -837,10 +837,10 @@ fn testServerDestroysWindow() void {
     _ = createAndExpect(&server, .b);
     callback_log.clear();
 
-    zin.staticWindow(.a).startTimerMillis({}, 1000);
+    zin.window(.a).startTimerMillis({}, 1000);
     // requests zin sent before it learned the window was destroyed
-    zin.staticWindow(.a).show();
-    zin.staticWindow(.b).show();
+    zin.window(.a).show();
+    zin.window(.b).show();
     clientFlush();
     const maps = server.expectRequests(&.{ Opcode.MapWindow, Opcode.MapWindow });
 
@@ -849,7 +849,7 @@ fn testServerDestroysWindow() void {
     clientHandle(2);
     callback_log.expect(&.{.{ .destroyed = .{ .a, .external } }});
     // the window's timers go with it
-    expectEq(bool, zin.platform.global.staticWindowCustomState(.a).timers[0] == null, true);
+    expectEq(bool, zin.platform.global.windowCustomState(.a).timers[0] == null, true);
     // zin frees the resources it created with each window
     clientFlush();
     const frees = server.expectRequests(&.{ Opcode.FreeGC, Opcode.FreeGC });
@@ -861,11 +861,11 @@ fn testServerDestroysWindow() void {
     clientHandle(2);
 
     // b still exists for the app, zin sends nothing for it
-    zin.staticWindow(.b).show();
-    zin.staticWindow(.b).foreground();
-    zin.staticWindow(.b).invalidate();
+    zin.window(.b).show();
+    zin.window(.b).foreground();
+    zin.window(.b).invalidate();
     clientUpdate();
-    zin.staticWindow(.b).destroy();
+    zin.window(.b).destroy();
     clientFlush();
     server.expectNoRequests();
 
@@ -878,8 +878,8 @@ fn testExternalDestroyRacesAppDestroy() void {
     var server: FakeServer = undefined;
     connectReady(&server, .{});
     _ = createAndExpect(&server, .a);
-    zin.staticWindow(.a).show();
-    zin.staticWindow(.a).destroy();
+    zin.window(.a).show();
+    zin.window(.a).destroy();
     clientFlush();
     const requests = server.expectRequests(&.{ Opcode.MapWindow, Opcode.FreeGC, Opcode.DestroyWindow });
     callback_log.clear();
@@ -940,7 +940,7 @@ fn testResizeAfterWriteError() void {
     const kind = conn().source.readKind() catch |err| std.debug.panic("readKind failed with {t}", .{err});
     expectError(error.WriteFailed, zin.platform.x11HandleMessage(&conn().source, kind));
     conn().status = .running;
-    zin.staticWindow(.a).destroy();
+    zin.window(.a).destroy();
     disconnect(&server);
 }
 
@@ -954,7 +954,7 @@ fn testDestroyWhileDrawing() void {
     callback_log.clear();
     on_draw_a = struct {
         fn f(_: DrawA) void {
-            zin.staticWindow(.a).destroy();
+            zin.window(.a).destroy();
         }
     }.f;
     clientUpdate();
@@ -976,13 +976,13 @@ fn testHide() void {
     const setup_requests = server.expectSetupRequests();
     // a write failure reaches create before zin can send anything
     conn().status = .write_failed;
-    expectError(error.WriteFailed, zin.staticWindow(.a).create(default_create));
+    expectError(error.WriteFailed, zin.window(.a).create(default_create));
     conn().status = .running;
-    zin.staticWindow(.a).create(default_create) catch unreachable;
-    zin.staticWindow(.a).show();
-    zin.staticWindow(.a).hide();
-    zin.staticWindow(.b).create(default_create) catch unreachable;
-    zin.staticWindow(.b).destroy();
+    zin.window(.a).create(default_create) catch unreachable;
+    zin.window(.a).show();
+    zin.window(.a).hide();
+    zin.window(.b).create(default_create) catch unreachable;
+    zin.window(.b).destroy();
     server.replySetup(&setup_requests, .{});
     clientHandle(5);
     clientFlush();
@@ -990,11 +990,11 @@ fn testHide() void {
     _ = server.expectRequests(&.{ Opcode.CreateWindow, Opcode.ChangeProperty, Opcode.CreateGC });
     server.expectNoRequests();
 
-    zin.staticWindow(.a).show();
-    zin.staticWindow(.a).hide();
+    zin.window(.a).show();
+    zin.window(.a).hide();
     clientFlush();
     _ = server.expectRequests(&.{ Opcode.MapWindow, Opcode.UnmapWindow });
-    zin.staticWindow(.a).destroy();
+    zin.window(.a).destroy();
     disconnect(&server);
 }
 
@@ -1004,7 +1004,7 @@ fn testRecreateAfterExternalDestroy() void {
     var server: FakeServer = undefined;
     connectReady(&server, .{});
     _ = createAndExpect(&server, .a);
-    zin.staticWindow(.a).show();
+    zin.window(.a).show();
     clientFlush();
     const map = server.expectRequests(&.{Opcode.MapWindow})[0];
     callback_log.clear();
@@ -1013,8 +1013,8 @@ fn testRecreateAfterExternalDestroy() void {
     server.destroyNotify(map.sequence -% 1, a);
     clientHandle(1);
     callback_log.expect(&.{.{ .destroyed = .{ .a, .external } }});
-    zin.staticWindow(.a).create(default_create) catch unreachable;
-    zin.staticWindow(.a).show();
+    zin.window(.a).create(default_create) catch unreachable;
+    zin.window(.a).show();
     clientFlush();
     const requests = server.expectRequests(&.{
         Opcode.FreeGC,    Opcode.CreateWindow, Opcode.ChangeProperty, Opcode.CreateGC,
@@ -1028,7 +1028,7 @@ fn testRecreateAfterExternalDestroy() void {
     server.keyPress(requests[4].sequence, a);
     clientHandle(1);
     callback_log.expect(&.{.{ .key = .a }});
-    zin.staticWindow(.a).destroy();
+    zin.window(.a).destroy();
     disconnect(&server);
 }
 
@@ -1049,7 +1049,7 @@ fn widthWithResources(resources: Resources) u16 {
     server.keyPress(setup_requests[5].sequence, root_window);
     clientHandle(1);
     const width = createAndExpect(&server, .a).int(u16, 16);
-    zin.staticWindow(.a).destroy();
+    zin.window(.a).destroy();
     disconnect(&server);
     callback_log.clear();
     return width;
@@ -1209,7 +1209,7 @@ fn testKeymapChange() void {
     server.mappingNotify(failed.sequence, @fromBackingInt(@intCast(3)));
     const kind2 = conn().source.readKind() catch |err| std.debug.panic("readKind failed with {t}", .{err});
     expectError(error.X11UnexpectedMessage, zin.platform.x11HandleMessage(&conn().source, kind2));
-    zin.staticWindow(.a).destroy();
+    zin.window(.a).destroy();
     disconnect(&server);
 }
 
@@ -1222,7 +1222,7 @@ fn testClose() void {
     server.deleteWindow(create.sequence, windowXid(.a));
     clientHandle(1);
     callback_log.expect(&.{.{ .close = .a }});
-    zin.staticWindow(.a).destroy();
+    zin.window(.a).destroy();
     disconnect(&server);
 }
 
@@ -1267,8 +1267,8 @@ fn testDpiChange() void {
     server.xerror(2, failed.sequence, 0, Opcode.GetProperty); // BadValue
     const kind = conn().source.readKind() catch |err| std.debug.panic("readKind failed with {t}", .{err});
     expectError(error.X11GetDpiFailed, zin.platform.x11HandleMessage(&conn().source, kind));
-    zin.staticWindow(.a).destroy();
-    zin.staticWindow(.b).destroy();
+    zin.window(.a).destroy();
+    zin.window(.b).destroy();
     disconnect(&server);
 }
 
@@ -1308,7 +1308,7 @@ fn testPresentNextFrame() void {
     const first = server.expectRequests(&.{ present_opcode, Opcode.CreatePixmap, Opcode.CreatePixmap, present_opcode });
 
     // the first frame is still presenting
-    zin.staticWindow(.a).invalidate();
+    zin.window(.a).invalidate();
     expectEq(usize, clientUpdateCount(), 0);
     server.expectNoRequests();
 
@@ -1318,7 +1318,7 @@ fn testPresentNextFrame() void {
     expectEq(usize, clientUpdateCount(), 1);
     _ = server.expectRequests(&.{present_opcode});
     callback_log.expect(&.{ .{ .draw = .a }, .{ .draw = .a } });
-    zin.staticWindow(.a).destroy();
+    zin.window(.a).destroy();
     disconnect(&server);
 }
 
@@ -1338,7 +1338,7 @@ fn testStructureEventsFromOtherWindows() void {
     server.keyPress(create.sequence, windowXid(.a));
     clientHandle(1);
     callback_log.expect(&.{.{ .key = .a }});
-    zin.staticWindow(.a).destroy();
+    zin.window(.a).destroy();
     disconnect(&server);
 }
 
@@ -1348,7 +1348,7 @@ fn testSentEventsAreIgnored() void {
     var server: FakeServer = undefined;
     connectReady(&server, .{});
     const create = createAndExpect(&server, .a);
-    const size = zin.staticWindow(.a).getClientSize();
+    const size = zin.window(.a).getClientSize();
     callback_log.clear();
     const send_event_bit = 0x80;
     const a: Field = .{ .offset = 4, .value = .{ .u32 = windowXid(.a) } };
@@ -1361,14 +1361,14 @@ fn testSentEventsAreIgnored() void {
     clientHandle(4);
     clientUpdate();
     callback_log.expect(&.{});
-    expectSize(zin.staticWindow(.a).getClientSize(), size);
+    expectSize(zin.window(.a).getClientSize(), size);
     clientFlush();
     server.expectNoRequests();
     // still a's window
     server.keyPress(create.sequence, windowXid(.a));
     clientHandle(1);
     callback_log.expect(&.{.{ .key = .a }});
-    zin.staticWindow(.a).destroy();
+    zin.window(.a).destroy();
     disconnect(&server);
 }
 
@@ -1398,16 +1398,16 @@ fn testNoWritesAfterQuitOrWriteFailure() void {
     // a damaged window isn't drawn after a write failure, mainLoop returns it
     conn().status = .write_failed;
     callback_log.clear();
-    zin.staticWindow(.a).invalidate();
+    zin.window(.a).invalidate();
     if (zin.platform.x11UpdateWindows()) |_| @panic("x11UpdateWindows succeeded") else |err| expectEq(anyerror, err, error.WriteFailed);
     callback_log.expect(&.{});
     conn().status = .quit_requested;
 
     const before = conn().sink.sequence;
-    zin.staticWindow(.a).show();
-    zin.staticWindow(.a).hide();
-    zin.staticWindow(.a).foreground();
-    zin.staticWindow(.a).invalidate();
+    zin.window(.a).show();
+    zin.window(.a).hide();
+    zin.window(.a).foreground();
+    zin.window(.a).invalidate();
     clientUpdate();
     server.propertyNotifyResourceManager(create.sequence);
     server.mappingNotify(create.sequence, .keyboard);
@@ -1419,11 +1419,11 @@ fn testNoWritesAfterQuitOrWriteFailure() void {
     expectEq(usize, clientUpdateCount(), 0);
     callback_log.expect(&.{});
     conn().status = .write_failed;
-    expectError(error.WriteFailed, zin.staticWindow(.b).create(default_create));
+    expectError(error.WriteFailed, zin.window(.b).create(default_create));
     conn().status = .quit_requested;
-    zin.staticWindow(.b).create(default_create) catch unreachable;
-    zin.staticWindow(.b).destroy();
-    zin.staticWindow(.a).destroy();
+    zin.window(.b).create(default_create) catch unreachable;
+    zin.window(.b).destroy();
+    zin.window(.a).destroy();
     expectEq(u16, conn().sink.sequence, before);
     conn().status = .running;
     disconnect(&server);
@@ -1457,7 +1457,7 @@ fn testSignalWhileWaiting() void {
             }
         }
     }.f, .{main_thread}) catch @panic("spawn failed");
-    zin.staticWindow(.a).startTimerMillis({}, 200);
+    zin.window(.a).startTimerMillis({}, 200);
     on_timer_a = struct {
         fn f() void {
             zin.quitMainLoop();
@@ -1465,7 +1465,7 @@ fn testSignalWhileWaiting() void {
     }.f;
     zin.mainLoop() catch |err| std.debug.panic("mainLoop failed with {t}", .{err});
     thread.join();
-    zin.staticWindow(.a).destroy();
+    zin.window(.a).destroy();
     disconnect(&server);
 }
 
@@ -1475,7 +1475,7 @@ fn testAppDestroyIsReported() void {
     connectReady(&server, .{});
     _ = createAndExpect(&server, .a);
     callback_log.clear();
-    zin.staticWindow(.a).destroy();
+    zin.window(.a).destroy();
     callback_log.expect(&.{.{ .destroyed = .{ .a, .app } }});
     disconnect(&server);
 }
@@ -1512,7 +1512,7 @@ fn testUnselectedEventsAreIgnored() void {
     server.event(40, create.sequence, &.{});
     const kind = conn().source.readKind() catch |err| std.debug.panic("readKind failed with {t}", .{err});
     expectError(error.X11UnexpectedMessage, zin.platform.x11HandleMessage(&conn().source, kind));
-    zin.staticWindow(.a).destroy();
+    zin.window(.a).destroy();
     disconnect(&server);
 }
 
@@ -1634,15 +1634,15 @@ fn testConnectionClosed() void {
         server.keyPress(create.sequence, windowXid(.a));
         on_close_a = struct {
             fn f() void {
-                zin.staticWindow(.a).show();
+                zin.window(.a).show();
                 zin.quitMainLoop();
-                zin.staticWindow(.a).hide();
+                zin.window(.a).hide();
             }
         }.f;
         zin.mainLoop() catch |err| std.debug.panic("mainLoop failed with {t}", .{err});
         callback_log.expect(&.{.{ .close = .a }});
         _ = server.expectRequests(&.{Opcode.MapWindow});
-        zin.staticWindow(.a).destroy();
+        zin.window(.a).destroy();
         disconnect(&server);
     }
     // before setup is done
@@ -1733,7 +1733,7 @@ fn testChangesDuringSetup() void {
     server.keyPress(create.sequence, windowXid(.a));
     clientHandle(1);
     expectEq(u32, @backingInt(last_key_a.?.vk), 'b');
-    zin.staticWindow(.a).destroy();
+    zin.window(.a).destroy();
     disconnect(&server);
 }
 
@@ -1785,13 +1785,13 @@ fn testRawAccessFinishesSetup() void {
     var server: FakeServer = undefined;
     connect(&server);
     const setup_requests = server.expectSetupRequests();
-    zin.staticWindow(.a).create(default_create) catch unreachable;
+    zin.window(.a).create(default_create) catch unreachable;
     server.replySetup(&setup_requests, .{});
     const sink = zin.platform.x11Sink() catch |err| std.debug.panic("x11Sink failed with {t}", .{err});
-    sink.MapWindow(conn().staticWindowId(.a)) catch unreachable;
+    sink.MapWindow(conn().windowXid(.a)) catch unreachable;
     clientFlush();
     _ = server.expectRequests(&.{ Opcode.CreateWindow, Opcode.ChangeProperty, Opcode.CreateGC, Opcode.MapWindow });
-    zin.staticWindow(.a).destroy();
+    zin.window(.a).destroy();
     disconnect(&server);
 }
 
@@ -1837,27 +1837,27 @@ fn runPanicCase(name: []const u8) void {
         else => connectReady(&server, .{}),
     }
     switch (case) {
-        .@"panic-show-not-created" => zin.staticWindow(.a).show(),
-        .@"panic-invalidate-not-created" => zin.staticWindow(.a).invalidate(),
-        .@"panic-get-client-size-not-created" => _ = zin.staticWindow(.a).getClientSize(),
+        .@"panic-show-not-created" => zin.window(.a).show(),
+        .@"panic-invalidate-not-created" => zin.window(.a).invalidate(),
+        .@"panic-get-client-size-not-created" => _ = zin.window(.a).getClientSize(),
         // the size depends on the DPI, which isn't known yet
         .@"panic-get-client-size-before-created" => {
             _ = server.expectSetupRequests();
-            zin.staticWindow(.a).create(default_create) catch unreachable;
-            _ = zin.staticWindow(.a).getClientSize();
+            zin.window(.a).create(default_create) catch unreachable;
+            _ = zin.window(.a).getClientSize();
         },
-        .@"panic-start-timer-not-created" => zin.staticWindow(.a).startTimerMillis({}, 10),
+        .@"panic-start-timer-not-created" => zin.window(.a).startTimerMillis({}, 10),
         .@"panic-create-twice" => {
             _ = createAndExpect(&server, .a);
-            zin.staticWindow(.a).create(default_create) catch unreachable;
+            zin.window(.a).create(default_create) catch unreachable;
         },
         .@"panic-create-unregistered" => {
-            zin.staticWindow(.b).unregisterClass();
-            zin.staticWindow(.b).create(default_create) catch unreachable;
+            zin.window(.b).unregisterClass();
+            zin.window(.b).create(default_create) catch unreachable;
         },
         .@"panic-unregister-while-created" => {
             _ = createAndExpect(&server, .a);
-            zin.staticWindow(.a).unregisterClass();
+            zin.window(.a).unregisterClass();
         },
         .@"panic-disconnect-while-created" => {
             _ = createAndExpect(&server, .a);
@@ -1873,9 +1873,9 @@ fn runPanicCase(name: []const u8) void {
             expectError(error.X11ConnectionClosed, zin.mainLoop());
             switch (case) {
                 .@"panic-use-after-failure" => zin.mainLoop() catch {},
-                .@"panic-create-after-failure" => zin.staticWindow(.a).create(default_create) catch {},
+                .@"panic-create-after-failure" => zin.window(.a).create(default_create) catch {},
                 .@"panic-raw-access-after-failure" => _ = zin.platform.x11Sink() catch {},
-                .@"panic-show-after-failure" => zin.staticWindow(.a).show(),
+                .@"panic-show-after-failure" => zin.window(.a).show(),
                 else => unreachable,
             }
         },
@@ -1890,22 +1890,22 @@ fn runPanicCase(name: []const u8) void {
             _ = createAndExpect(&server, .a);
             server.destroyNotify(server.sequence, windowXid(.a));
             clientHandle(1);
-            zin.staticWindow(.a).show();
+            zin.window(.a).show();
         },
-        .@"panic-hide-not-created" => zin.staticWindow(.a).hide(),
+        .@"panic-hide-not-created" => zin.window(.a).hide(),
         .@"panic-quit-after-disconnect" => {
             disconnect(&server);
             zin.quitMainLoop();
         },
         .@"panic-create-after-destroy" => {
             _ = createAndExpect(&server, .a);
-            zin.staticWindow(.a).destroy();
-            zin.staticWindow(.a).create(default_create) catch unreachable;
+            zin.window(.a).destroy();
+            zin.window(.a).create(default_create) catch unreachable;
         },
         .@"panic-show-after-app-destroy" => {
             _ = createAndExpect(&server, .a);
-            zin.staticWindow(.a).destroy();
-            zin.staticWindow(.a).show();
+            zin.window(.a).destroy();
+            zin.window(.a).show();
         },
         // the race mark doesn't cover the window created again
         .@"panic-error-after-recreate", .@"panic-error-after-recreate-wrap" => {
@@ -1914,7 +1914,7 @@ fn runPanicCase(name: []const u8) void {
             const create = createAndExpect(&server, .a);
             server.destroyNotify(create.sequence, windowXid(.a));
             clientHandle(1);
-            zin.staticWindow(.a).create(default_create) catch unreachable;
+            zin.window(.a).create(default_create) catch unreachable;
             clientFlush();
             const requests = server.expectRequests(&.{ Opcode.FreeGC, Opcode.CreateWindow, Opcode.ChangeProperty, Opcode.CreateGC });
             if (case == .@"panic-error-after-recreate-wrap") std.debug.assert(requests[2].sequence == 1);
@@ -1927,7 +1927,7 @@ fn runPanicCase(name: []const u8) void {
             const create = createAndExpect(&server, .a);
             server.destroyNotify(create.sequence, windowXid(.a));
             clientHandle(1);
-            zin.staticWindow(.a).create(default_create) catch unreachable;
+            zin.window(.a).create(default_create) catch unreachable;
             clientFlush();
             const requests = server.expectRequests(&.{ Opcode.FreeGC, Opcode.CreateWindow, Opcode.ChangeProperty, Opcode.CreateGC });
             const mark = requests[0].sequence;
@@ -1941,11 +1941,11 @@ fn runPanicCase(name: []const u8) void {
         // window is for a request the app sent after destroying it
         .@"panic-error-after-app-destroy-race" => {
             _ = createAndExpect(&server, .a);
-            zin.staticWindow(.a).destroy();
+            zin.window(.a).destroy();
             clientFlush();
             _ = server.expectRequests(&.{ Opcode.FreeGC, Opcode.DestroyWindow });
             const sink = zin.platform.x11Sink() catch unreachable;
-            sink.MapWindow(conn().staticWindowId(.a)) catch unreachable;
+            sink.MapWindow(conn().windowXid(.a)) catch unreachable;
             clientFlush();
             const map = server.expectRequests(&.{Opcode.MapWindow})[0];
             server.keyPress(map.sequence, windowXid(.a));
@@ -1964,7 +1964,7 @@ fn runPanicCase(name: []const u8) void {
         // only Window, Pixmap, Drawable and GC errors name a resource
         .@"panic-error-not-naming-resource" => {
             const create = createAndExpect(&server, .a);
-            zin.staticWindow(.a).destroy();
+            zin.window(.a).destroy();
             server.xerror(8, create.sequence, windowXid(.a), Opcode.CreateWindow); // BadMatch
             clientHandle(1);
         },
@@ -1974,7 +1974,7 @@ fn runPanicCase(name: []const u8) void {
             clientHandle(1);
             on_draw_a = struct {
                 fn f(d: DrawA) void {
-                    zin.staticWindow(.a).destroy();
+                    zin.window(.a).destroy();
                     d.clear();
                 }
             }.f;
@@ -2005,8 +2005,8 @@ pub fn main(init: std.process.Init.Minimal) void {
     if (zin.threadInit(.main)) |err| std.debug.panic("{f}", .{err});
     defer zin.threadDeinit(.main);
 
-    zin.staticWindow(.a).registerClass(.{ .callback = callbackA, .win32_name = zin.L("A"), .macos_view = "A" }, .win32_no_icons);
-    zin.staticWindow(.b).registerClass(.{ .callback = callbackB, .win32_name = zin.L("B"), .macos_view = "B" }, .win32_no_icons);
+    zin.window(.a).registerClass(.{ .callback = callbackA, .win32_name = zin.L("A"), .macos_view = "A" }, .win32_no_icons);
+    zin.window(.b).registerClass(.{ .callback = callbackB, .win32_name = zin.L("B"), .macos_view = "B" }, .win32_no_icons);
 
     var args_buf: [1000]u8 = undefined;
     var args_allocator: std.heap.FixedBufferAllocator = .init(&args_buf);
