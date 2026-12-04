@@ -863,7 +863,6 @@ fn timerCount(comptime TimerId: type) usize {
         .noreturn => 0,
         .void => 1,
         .@"enum" => |info| info.field_names.len,
-        .int => @compileError("todo"),
         else => @compileError("unsupported TimerId type: " ++ @typeName(TimerId)),
     };
 }

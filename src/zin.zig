@@ -416,20 +416,23 @@ pub const WindowConfigData = struct {
 
 fn checkTimersType(comptime T: type) void {
     switch (@typeInfo(T)) {
-        .@"enum" => {
-            const fields = @typeInfo(T).@"enum".field_names;
-            if (fields.len == 0) @compileError("cannot set timers to enum type with 0 values, use .none instead");
-            if (fields.len == 1) @compileError("cannot set timers to enum type with 1 value, use .one instead");
+        .@"enum" => |info| {
+            if (info.mode != .exhaustive) @compileError("timers enum " ++ @typeName(T) ++ " must be exhaustive");
+            if (info.field_names.len == 0) @compileError("cannot set timers to enum type with 0 values, use .none instead");
+            if (info.field_names.len == 1) @compileError("cannot set timers to enum type with 1 value, use .one instead");
         },
-        .int => {},
-        else => @compileError("unsupported timers type: " ++ @tagName(T)),
+        else => @compileError("unsupported timers type " ++ @typeName(T) ++ ", use an enum"),
     }
 }
 
+/// A timer's platform id: the enum field's index, not its value, after
+/// platform.min_timer_id_int.
 pub fn intFromTimerId(comptime Int: type, comptime TimerId: type, id: TimerId) Int {
     return switch (@typeInfo(TimerId)) {
         .void => return platform.min_timer_id_int,
-        .@"enum" => @backingInt(id),
+        .@"enum" => switch (id) {
+            inline else => |tag| platform.min_timer_id_int + comptime std.mem.findScalar(TimerId, std.meta.tags(TimerId), tag).?,
+        },
         else => @compileError("unsupported TimerId type: " ++ @typeName(TimerId)),
     };
 }
@@ -439,7 +442,7 @@ pub fn timerIdFromInt(comptime TimerId: type, int: anytype) TimerId {
             std.debug.assert(int == platform.min_timer_id_int);
             return {};
         },
-        .@"enum" => @fromBackingInt(@intCast(int)),
+        .@"enum" => std.meta.tags(TimerId)[int - platform.min_timer_id_int],
         else => @compileError("unsupported TimerId type: " ++ @typeName(TimerId)),
     };
 }

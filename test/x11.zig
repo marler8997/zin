@@ -69,7 +69,8 @@ const WindowId = enum {
                 .dpi_events = false,
                 .destroyed_events = false,
                 .TextId = enum { text },
-                .timers = .none,
+                // values that aren't field indexes
+                .timers = .{ .type = TimerB },
                 .background = .{ .r = 0, .g = 0, .b = 0 },
                 .dynamic_background = false,
                 .win32 = .{ .render = .{ .gdi = .{} } },
@@ -78,6 +79,8 @@ const WindowId = enum {
         };
     }
 };
+
+const TimerB = enum(u8) { early = 1, late = 7 };
 
 const io = std.Io.Threaded.global_single_threaded.io();
 /// the fake server's accept thread runs while zin connects, so it has its own
@@ -168,6 +171,7 @@ fn callbackB(cb: zin.Callback(.b)) void {
     callback_log.add(switch (cb) {
         .close => .{ .close = .b },
         .draw => .{ .draw = .b },
+        .timer => .{ .timer = .b },
     });
 }
 
@@ -1429,6 +1433,20 @@ fn testNoWritesAfterQuitOrWriteFailure() void {
     disconnect(&server);
 }
 
+/// A timer's slot is its enum field's index, not its value.
+fn testTimerEnumValues() void {
+    var server: FakeServer = undefined;
+    connectReady(&server, .{});
+    _ = createAndExpect(&server, .b);
+    zin.window(.b).startTimerMillis(.late, 1000);
+    const timers = &zin.platform.global.windowCustomState(.b).timers;
+    expectEq(bool, timers[0] == null, true);
+    expectEq(bool, timers[1] != null, true);
+    expectEq(TimerB, zin.timerIdFromInt(TimerB, 1), .late);
+    zin.window(.b).destroy();
+    disconnect(&server);
+}
+
 /// A signal handler running while mainLoop waits isn't an error.
 fn testSignalWhileWaiting() void {
     // no signals
@@ -2032,6 +2050,7 @@ pub fn main(init: std.process.Init.Minimal) void {
         .{ "destroy while drawing", testDestroyWhileDrawing, .{} },
         .{ "hide", testHide, .{} },
         .{ "no writes after quit or a write failure", testNoWritesAfterQuitOrWriteFailure, .{} },
+        .{ "timer enum values", testTimerEnumValues, .{} },
         .{ "signal while waiting", testSignalWhileWaiting, .{} },
         .{ "app destroy is reported", testAppDestroyIsReported, .{} },
         .{ "events for unknown windows are ignored", testEventsForUnknownWindowsAreIgnored, .{} },
