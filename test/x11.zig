@@ -1720,6 +1720,17 @@ fn testSetupErrors() void {
         expectError(error.X11SetupRequestFailed, zin.mainLoop());
         disconnect(&server);
     }
+    // a setup request without a reply
+    {
+        var server: FakeServer = undefined;
+        connect(&server);
+        const requests = server.expectSetupRequests();
+        server.replySetupBeforeKeymap(&requests, true);
+        server.replyKeymap(requests[3].sequence, 'a', 1);
+        server.xerror(3, requests[4].sequence, root_window, Opcode.ChangeWindowAttributes); // BadWindow
+        expectError(error.X11SetupRequestFailed, zin.mainLoop());
+        disconnect(&server);
+    }
 }
 
 /// A change during setup needs no request while setup's request for it is
@@ -1842,7 +1853,6 @@ fn runPanicCase(name: []const u8) void {
         @"panic-show-after-failure",
         @"panic-get-client-size-before-created",
         @"panic-error-after-app-destroy-race",
-        @"panic-setup-error-without-reply",
         @"panic-quit-after-disconnect",
     };
     const case = std.meta.stringToEnum(Case, name) orelse std.debug.panic("unknown case '{s}'", .{name});
@@ -1850,7 +1860,6 @@ fn runPanicCase(name: []const u8) void {
     switch (case) {
         .@"panic-main-loop-after-setup-failed",
         .@"panic-get-client-size-before-created",
-        .@"panic-setup-error-without-reply",
         => connect(&server),
         else => connectReady(&server, .{}),
     }
@@ -1970,14 +1979,6 @@ fn runPanicCase(name: []const u8) void {
             clientHandle(1);
             server.xerror(3, map.sequence, windowXid(.a), Opcode.MapWindow); // BadWindow
             clientHandle(1);
-        },
-        // an error for a setup request without a reply isn't a setup reply
-        .@"panic-setup-error-without-reply" => {
-            const requests = server.expectSetupRequests();
-            server.replySetupBeforeKeymap(&requests, true);
-            server.replyKeymap(requests[3].sequence, 'a', 1);
-            server.xerror(3, requests[4].sequence, root_window, Opcode.ChangeWindowAttributes); // BadWindow
-            clientHandle(5);
         },
         // only Window, Pixmap, Drawable and GC errors name a resource
         .@"panic-error-not-naming-resource" => {

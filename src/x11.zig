@@ -1804,8 +1804,13 @@ pub fn x11HandleMessage(source: *x11.Source, msg_kind: x11.ServerMsgKind) !void 
             const err = try source.read2(.Error);
             defer onServerSequence(err.sequence);
             switch (global.conn.?.state) {
-                .setup => |*setup| if (try isNextSetupSequence(setup, err.sequence)) {
-                    log.err("X11 setup request {t} failed: {f}", .{ setup.next, err });
+                .setup => |*setup| {
+                    if (try isNextSetupSequence(setup, err.sequence)) {
+                        log.err("X11 setup request {t} failed: {f}", .{ setup.next, err });
+                    } else {
+                        // the app's requests wait for setup, so it's one of zin's without a reply
+                        log.err("an X11 request zin sent during setup failed: {f}", .{err});
+                    }
                     return error.X11SetupRequestFailed;
                 },
                 .ready => {},
