@@ -27,6 +27,19 @@ pub const platform = switch (platform_kind) {
     .macos => @import("macos.zig"),
 };
 
+pub const X11VisualType = switch (platform_kind) {
+    .x11 => platform.x11.VisualType,
+    else => void,
+};
+pub const X11VisualFn = fn (screen_index: u8, depth: u8, visual_index: u16, visual: *const X11VisualType) void;
+pub const X11UnhandledReplyFn = fn (flexible: u8, sequence: u16, word_count: u32) error{ ReadFailed, EndOfStream, Protocol }!void;
+pub const X11ConnectOptions = struct {
+    on_visual: switch (platform_kind) {
+        .x11 => ?*const X11VisualFn,
+        .win32, .macos => void,
+    },
+};
+
 pub const config = if (@hasDecl(root, "zin_config")) root.zin_config else .{};
 pub const ThreadId = config.ThreadId;
 pub const WindowId = config.WindowId;

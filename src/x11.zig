@@ -216,21 +216,25 @@ pub const ConnectError = union(enum) {
 };
 pub fn connect(
     thread: common.ThreadId,
+    on_unhandled_reply: ?*const common.X11UnhandledReplyFn,
     io: std.Io,
     environ: std.process.Environ,
     write_buffer: []u8,
     read_buffer: []u8,
     out_err: *ConnectError,
+    options: common.X11ConnectOptions,
 ) error{X11Connect}!void {
     enforceThread(thread);
     std.debug.assert(global.conn == null);
     errdefer {
         std.debug.assert(global.conn == null);
+        global.i.on_unhandled_reply = undefined;
         global.i.socket_writer = undefined;
         global.i.screen = undefined;
         global.i.setup = undefined;
         global.i.socket_reader = undefined;
     }
+    global.i.on_unhandled_reply = on_unhandled_reply;
 
     var display_buf: [x11.max_display_len]u8 = undefined;
     const display = x11.getDisplay(.init(environ), &display_buf) catch |err| {
@@ -296,7 +300,7 @@ pub fn connect(
                 if (s.index == 0) first_screen = s.header;
             },
             .depth => |d| log.info("screen {} | depth {} | {}", .{ d.screen_index, d.index, d.header }),
-            .visual => |v| if (common.config.x11_on_visual) |f| f(v.screen_index, v.depth, v.index, &v.visual),
+            .visual => |v| if (options.on_visual) |f| f(v.screen_index, v.depth, v.index, &v.visual),
         };
         break :screen_blk first_screen orelse return out_err.set(.no_screen);
     };
@@ -607,6 +611,7 @@ pub fn disconnect(thread: common.ThreadId) void {
 
     x11.disconnect(global.i.socket_reader.io, global.i.socket_reader.stream);
 
+    global.i.on_unhandled_reply = undefined;
     global.i.socket_writer = undefined;
     global.i.screen = undefined;
     global.i.setup = undefined;
@@ -830,6 +835,7 @@ pub const global = struct {
         pub var setup: x11.Setup = undefined;
         pub var screen: x11.ScreenHeader = undefined;
         pub var socket_writer: std.Io.net.Stream.Writer = undefined;
+        pub var on_unhandled_reply: ?*const common.X11UnhandledReplyFn = undefined;
     };
 
     var callbacks: [window_count]?*const anyopaque = @splat(null);
@@ -1897,7 +1903,7 @@ pub fn x11HandleMessage(source: *x11.Source, msg_kind: x11.ServerMsgKind) !void 
             }
 
             const remaining = source.replyRemainingSize();
-            if (common.config.x11_on_unhandled_reply) |func| {
+            if (global.i.on_unhandled_reply) |func| {
                 try func(reply.flexible, reply.sequence, reply.word_count);
                 // quitMainLoop shut the socket down, the rest of the reply
                 // doesn't matter
@@ -1909,7 +1915,7 @@ pub fn x11HandleMessage(source: *x11.Source, msg_kind: x11.ServerMsgKind) !void 
                 }
                 log.info("unhandled X11 {f}", .{source.readFmtDropError()});
             } else {
-                log.info("unhandled X11 {f} (set zin_config.x11_unhandled_reply to handle it)", .{source.readFmtDropError()});
+                log.info("unhandled X11 {f} (set the x11_on_unhandled_reply configure option to handle it)", .{source.readFmtDropError()});
             }
             try source.discardRemaining();
             return error.X11UnhandledReply;

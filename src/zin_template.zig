@@ -6,16 +6,17 @@ const x11 = @import("x11.zig");
 const common = @import("common.zig");
 
 pub const ConfigureOptions = struct {
-    // TODO: add options
+    /// Called for a reply to a request the app sent itself. It reads the
+    /// reply through x11Source(), and its ReadFailed and EndOfStream must
+    /// come from that.
+    x11_on_unhandled_reply: ?*const common.X11UnhandledReplyFn = null,
 };
 
-pub fn configure(options: ConfigureOptions) type {
-    // TODO: use options
-    _ = options;
+pub fn configure(comptime options: ConfigureOptions) type {
     return struct {
         pub const platform_kind = common.platform_kind;
         pub const platform = common.platform;
-        pub const X11VisualType = zin_template.X11VisualType;
+        pub const X11VisualType = common.X11VisualType;
         pub const Config = zin_template.Config;
         pub const config = common.config;
         pub const L = zin_template.L;
@@ -52,6 +53,7 @@ pub fn configure(options: ConfigureOptions) type {
         pub const default_conn_write_size = 3000;
         pub const default_conn_read_size = 1000;
 
+        pub const X11ConnectOptions = common.X11ConnectOptions;
         /// Connects to the X11 server on `thread`, the thread that services the
         /// connection. The connection writes through `write_buffer` and reads
         /// through `read_buffer` until x11Disconnect, so both must outlive it.
@@ -62,19 +64,24 @@ pub fn configure(options: ConfigureOptions) type {
             write_buffer: []u8,
             read_buffer: []u8,
             err: *zin_template.X11ConnectError,
+            connect_options: common.X11ConnectOptions,
         ) error{X11Connect}!void {
             switch (common.platform_kind) {
-                .x11 => try x11.connect(thread, io, environ, write_buffer, read_buffer, err),
+                .x11 => try x11.connect(
+                    thread,
+                    options.x11_on_unhandled_reply,
+                    io,
+                    environ,
+                    write_buffer,
+                    read_buffer,
+                    err,
+                    connect_options,
+                ),
                 .win32, .macos => common.platform.enforceThread(thread),
             }
         }
     };
 }
-
-pub const X11VisualType = switch (common.platform_kind) {
-    .x11 => common.platform.x11.VisualType,
-    else => void,
-};
 
 pub const Config = @import("Config.zig");
 pub const L = std.unicode.utf8ToUtf16LeStringLiteral;

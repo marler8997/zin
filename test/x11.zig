@@ -8,14 +8,15 @@
 
 const builtin = @import("builtin");
 const std = @import("std");
-const zin = @import("zin_template").configure(.{});
+const zin = @import("zin_template").configure(.{
+    .x11_on_unhandled_reply = onUnhandledReply,
+});
 const x11 = zin.platform.x11;
 const win32 = zin.platform.win32;
 
 pub const zin_config: zin.Config = .{
     .ThreadId = enum { main },
     .WindowId = WindowId,
-    .x11_on_unhandled_reply = onUnhandledReply,
 };
 var unhandled_reply: enum { ignore, quit } = .ignore;
 fn onUnhandledReply(flexible: u8, sequence: u16, word_count: u32) error{ ReadFailed, EndOfStream, Protocol }!void {
@@ -608,12 +609,17 @@ const FakeServer = struct {
         server.reply(requests[2].sequence, 0, body, &.{});
     }
     /// Replies to a GetProperty RESOURCE_MANAGER with this database.
-    fn replyResources(server: *FakeServer, sequence: u16, value: []const u8, opt: struct {
-        type: u32 = 31, // STRING
-        format: u8 = 8,
-        /// the reply says its value is this much longer than it is
-        overstated: u32 = 0,
-    }) void {
+    fn replyResources(
+        server: *FakeServer,
+        sequence: u16,
+        value: []const u8,
+        opt: struct {
+            type: u32 = 31, // STRING
+            format: u8 = 8,
+            /// the reply says its value is this much longer than it is
+            overstated: u32 = 0,
+        },
+    ) void {
         var header: [32]u8 = @splat(0);
         header[0] = 1; // Reply
         header[1] = opt.format;
@@ -697,12 +703,12 @@ fn connectTo(server: *FakeServer, err: *zin.X11ConnectError) error{X11Connect}!v
         display[display_utf8.len] = 0;
         setEnv(std.unicode.wtf8ToWtf16LeStringLiteral("DISPLAY"), &display);
         setEnv(std.unicode.wtf8ToWtf16LeStringLiteral("XAUTHORITY"), std.unicode.wtf8ToWtf16LeStringLiteral("/nonexistent"));
-        return zin.x11Connect(.main, io, .{ .block = .global }, &server.conn_write_buffer, &server.conn_read_buffer, err);
+        return zin.x11Connect(.main, io, .{ .block = .global }, &server.conn_write_buffer, &server.conn_read_buffer, err, .{ .on_visual = null });
     } else {
         var display_buf: [64]u8 = undefined;
         const display = std.fmt.bufPrintSentinel(&display_buf, "DISPLAY=127.0.0.1:{}", .{server.display_num}, 0) catch unreachable;
         var env = [_:null]?[*:0]const u8{ display.ptr, "XAUTHORITY=/nonexistent" };
-        return zin.x11Connect(.main, io, .{ .block = .{ .slice = &env } }, &server.conn_write_buffer, &server.conn_read_buffer, err);
+        return zin.x11Connect(.main, io, .{ .block = .{ .slice = &env } }, &server.conn_write_buffer, &server.conn_read_buffer, err, .{ .on_visual = null });
     }
 }
 fn setEnv(name: [*:0]const u16, value: [*:0]const u16) void {
@@ -1279,10 +1285,14 @@ fn testDpiChange() void {
 }
 
 /// Tells zin RESOURCE_MANAGER changed and replies to the GetProperty it sends.
-fn changeResources(server: *FakeServer, resources: Resources, opt: struct {
-    type: u32 = 31, // STRING
-    format: u8 = 8,
-}) void {
+fn changeResources(
+    server: *FakeServer,
+    resources: Resources,
+    opt: struct {
+        type: u32 = 31, // STRING
+        format: u8 = 8,
+    },
+) void {
     callback_log.clear();
     server.propertyNotifyResourceManager(server.sequence);
     clientHandle(1);

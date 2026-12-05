@@ -1,16 +1,16 @@
 const builtin = @import("builtin");
 const std = @import("std");
 const build_options = @import("build_options");
-const zin = @import("zin_template").configure(.{});
+const zin = @import("zin_template").configure(.{
+    // An optional callback if an x11 unhandled reply comes in.  Allows apps to
+    // send their own X11 requests outside of what Zin supports.
+    .x11_on_unhandled_reply = x11UnhandledReply,
+});
 const win32 = zin.platform.win32;
 
 pub const zin_config: zin.Config = .{
     .ThreadId = enum { main },
     .WindowId = WindowId,
-    .x11_on_visual = x11Visual,
-    // An optional callback if an x11 unhandled reply comes in.  Allows apps to
-    // send their own X11 requests outside of what Zin supports.
-    .x11_on_unhandled_reply = x11UnhandledReply,
 };
 const WindowId = enum {
     main,
@@ -107,6 +107,10 @@ pub fn main(init: std.process.Init.Minimal) !void {
             &conn_write_buffer,
             &conn_read_buffer,
             &err,
+            .{ .on_visual = switch (zin.platform_kind) {
+                .x11 => x11Visual,
+                .win32, .macos => {},
+            } },
         ) catch std.debug.panic("X11 connect failed: {f}", .{err});
     }
     defer zin.x11Disconnect(.main);
