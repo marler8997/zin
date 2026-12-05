@@ -1,6 +1,6 @@
 const builtin = @import("builtin");
 const std = @import("std");
-const zin_template = @import("zin_template.zig");
+const common = @import("common.zig");
 
 pub const x11 = @import("x11");
 pub const win32 = switch (builtin.os.tag) {
@@ -11,7 +11,7 @@ pub const win32 = switch (builtin.os.tag) {
 const log = std.log.scoped(.x11);
 
 threadlocal var thread_is_panicing = false;
-pub fn panic(panic_opt: zin_template.PanicOptions) type {
+pub fn panic(panic_opt: common.PanicOptions) type {
     return std.debug.FullPanic(struct {
         pub fn panic(
             msg: []const u8,
@@ -115,36 +115,36 @@ pub const Connection = struct {
         return e;
     }
 
-    pub fn x11FromRgb(conn: *const Connection, rgb: zin_template.Rgb8) u32 {
+    pub fn x11FromRgb(conn: *const Connection, rgb: common.Rgb8) u32 {
         const rgb24: u24 = (@as(u24, rgb.r) << 16) | (@as(u24, rgb.g) << 8) | rgb.b;
         return conn.depth.rgbFrom24(rgb24);
     }
 
-    fn windowFromX11Id(self: *const Connection, x11_window: x11.Window) ?zin_template.WindowId {
+    fn windowFromX11Id(self: *const Connection, x11_window: x11.Window) ?common.WindowId {
         const off = self.id_range.offset(@fromBackingInt(@intCast(@backingInt(x11_window)))) orelse return null;
         if (off >= window_count * fixed_ids_per_window) return null;
         if (off % fixed_ids_per_window != @backingInt(FixedWindowObject.window)) return null;
         return @fromBackingInt(@intCast(@divTrunc(off, fixed_ids_per_window)));
     }
-    fn windowFromResource(self: *const Connection, id: u32) ?zin_template.WindowId {
+    fn windowFromResource(self: *const Connection, id: u32) ?common.WindowId {
         const off = self.id_range.offset(@fromBackingInt(@intCast(id))) orelse return null;
         if (off >= window_count * fixed_ids_per_window) return null;
         return @fromBackingInt(@intCast(@divTrunc(off, fixed_ids_per_window)));
     }
 
-    pub fn windowXid(self: *const Connection, id: zin_template.WindowId) x11.Window {
+    pub fn windowXid(self: *const Connection, id: common.WindowId) x11.Window {
         return self.id_range.addAssumeCapacity(@as(u29, @backingInt(id)) * fixed_ids_per_window + @backingInt(FixedWindowObject.window)).window();
     }
-    pub fn windowGc(self: *const Connection, id: zin_template.WindowId) x11.GraphicsContext {
+    pub fn windowGc(self: *const Connection, id: common.WindowId) x11.GraphicsContext {
         return self.id_range.addAssumeCapacity(@as(u29, @backingInt(id)) * fixed_ids_per_window + @backingInt(FixedWindowObject.graphics_context)).graphicsContext();
     }
-    pub fn windowPixmaps(self: *const Connection, id: zin_template.WindowId) [2]x11.Pixmap {
+    pub fn windowPixmaps(self: *const Connection, id: common.WindowId) [2]x11.Pixmap {
         return .{
             self.id_range.addAssumeCapacity(@as(u29, @backingInt(id)) * fixed_ids_per_window + @backingInt(FixedWindowObject.pixmap_0)).pixmap(),
             self.id_range.addAssumeCapacity(@as(u29, @backingInt(id)) * fixed_ids_per_window + @backingInt(FixedWindowObject.pixmap_1)).pixmap(),
         };
     }
-    pub fn windowPresentEventId(self: *const Connection, id: zin_template.WindowId) u32 {
+    pub fn windowPresentEventId(self: *const Connection, id: common.WindowId) u32 {
         return @backingInt(self.id_range.addAssumeCapacity(@as(u29, @backingInt(id)) * fixed_ids_per_window + @backingInt(FixedWindowObject.present_event)));
     }
 
@@ -155,7 +155,7 @@ pub const Connection = struct {
     }
 };
 
-pub fn processInit(opt: zin_template.ProcessInitOptions) zin_template.ProcessInitError!void {
+pub fn processInit(opt: common.ProcessInitOptions) common.ProcessInitError!void {
     _ = opt;
     global.process_init_check.onProcessInit();
 }
@@ -167,17 +167,17 @@ pub const ThreadInitError = struct {
     }
 };
 
-pub fn threadInit(id: zin_template.ThreadId) ?ThreadInitError {
+pub fn threadInit(id: common.ThreadId) ?ThreadInitError {
     global.process_init_check.enforce();
     global.thread_init_checks[@backingInt(id)].onThreadInit(id);
     return null;
 }
-pub fn threadDeinit(id: zin_template.ThreadId) void {
+pub fn threadDeinit(id: common.ThreadId) void {
     global.thread_init_checks[@backingInt(id)].onThreadDeinit(id);
 }
 /// Panics with runtime safety unless called on the thread that called
 /// threadInit with `id`.
-pub fn enforceThread(id: zin_template.ThreadId) void {
+pub fn enforceThread(id: common.ThreadId) void {
     global.thread_init_checks[@backingInt(id)].enforce(id);
 }
 
@@ -214,7 +214,7 @@ pub const ConnectError = union(enum) {
         }
     }
 };
-pub fn connect(thread: zin_template.ThreadId, io: std.Io, environ: std.process.Environ, out_err: *ConnectError) error{X11Connect}!void {
+pub fn connect(thread: common.ThreadId, io: std.Io, environ: std.process.Environ, out_err: *ConnectError) error{X11Connect}!void {
     enforceThread(thread);
     std.debug.assert(global.conn == null);
     errdefer {
@@ -289,7 +289,7 @@ pub fn connect(thread: zin_template.ThreadId, io: std.Io, environ: std.process.E
                 if (s.index == 0) first_screen = s.header;
             },
             .depth => |d| log.info("screen {} | depth {} | {}", .{ d.screen_index, d.index, d.header }),
-            .visual => |v| if (zin_template.config.x11_on_visual) |f| f(v.screen_index, v.depth, v.index, &v.visual),
+            .visual => |v| if (common.config.x11_on_visual) |f| f(v.screen_index, v.depth, v.index, &v.visual),
         };
         break :screen_blk first_screen orelse return out_err.set(.no_screen);
     };
@@ -498,7 +498,7 @@ fn readKeymapReply(source: *x11.Source, reply: x11.servermsg.Reply) !x11.keymap.
 fn writeQueuedWindows() error{WriteFailed}!void {
     const Op = struct {
         order: u32,
-        window_id: zin_template.WindowId,
+        window_id: common.WindowId,
         kind: enum { create, show, foreground },
         fn lessThan(_: void, a: @This(), b: @This()) bool {
             return a.order < b.order;
@@ -509,7 +509,7 @@ fn writeQueuedWindows() error{WriteFailed}!void {
     for (&global.window_states, 0..) |*state, index| switch (state.*) {
         .not_created, .created, .server_destroyed, .destroyed => {},
         .queued => |*queued| {
-            const window_id: zin_template.WindowId = @fromBackingInt(@intCast(index));
+            const window_id: common.WindowId = @fromBackingInt(@intCast(index));
             ops[op_count] = .{ .order = queued.create_order, .window_id = window_id, .kind = .create };
             op_count += 1;
             if (queued.show_order) |order| {
@@ -536,7 +536,7 @@ fn writeQueuedWindows() error{WriteFailed}!void {
         },
     };
     // after every queued request is written, the app can call back into zin
-    inline for (comptime std.meta.tags(zin_template.WindowId)) |window_id| {
+    inline for (comptime std.meta.tags(common.WindowId)) |window_id| {
         if (comptime window_id.getConfig().window_size_events) {
             if (replayed[@backingInt(window_id)]) switch (global.window_states[@backingInt(window_id)]) {
                 .created => windowCallback(window_id)(.created),
@@ -584,14 +584,14 @@ fn connectionClosed(conn: *const Connection, reason: error{ EndOfStream, Connect
     });
     return error.X11ConnectionClosed;
 }
-pub fn disconnect(thread: zin_template.ThreadId) void {
+pub fn disconnect(thread: common.ThreadId) void {
     enforceThread(thread);
     std.debug.assert(global.conn != null);
     for (global.window_states, 0..) |state, index| switch (state) {
         .not_created, .destroyed => {},
         .queued, .created, .server_destroyed => std.debug.panic(
             "disconnect called while window {t} exists",
-            .{@as(zin_template.WindowId, @fromBackingInt(@intCast(index)))},
+            .{@as(common.WindowId, @fromBackingInt(@intCast(index)))},
         ),
     };
     global.onDisconnect();
@@ -759,8 +759,8 @@ fn sendDpiGetProperty(sink: *x11.RequestSink) error{WriteFailed}!u16 {
 const support_key_events = true;
 
 const support_dpi_events: bool = blk: {
-    for (0..@typeInfo(zin_template.WindowId).@"enum".field_names.len) |window_id_int| {
-        const id: zin_template.WindowId = @fromBackingInt(@intCast(window_id_int));
+    for (0..@typeInfo(common.WindowId).@"enum".field_names.len) |window_id_int| {
+        const id: common.WindowId = @fromBackingInt(@intCast(window_id_int));
         if (id.getConfig().dpi_events) break :blk true;
     }
     break :blk false;
@@ -768,7 +768,7 @@ const support_dpi_events: bool = blk: {
 const DpiScale = struct {
     val: if (support_dpi_events) f32 else void,
     pub fn scale(d: DpiScale, comptime T: type, value: T) T {
-        return if (support_dpi_events) zin_template.scale(T, value, d.val) else value;
+        return if (support_dpi_events) common.scale(T, value, d.val) else value;
     }
 };
 
@@ -806,16 +806,16 @@ const Window = struct {
     }
 };
 
-const window_count = @typeInfo(zin_template.WindowId).@"enum".field_names.len;
+const window_count = @typeInfo(common.WindowId).@"enum".field_names.len;
 
 pub const min_timer_id_int = 0;
 
 pub const global = struct {
-    var process_init_check: zin_template.ProcessInitCheck = .{};
-    var thread_init_checks: [@typeInfo(zin_template.ThreadId).@"enum".field_names.len]zin_template.ThreadInitCheck = @splat(.{});
+    var process_init_check: common.ProcessInitCheck = .{};
+    var thread_init_checks: [@typeInfo(common.ThreadId).@"enum".field_names.len]common.ThreadInitCheck = @splat(.{});
     var use_auth: bool = true;
-    var write_buffer: [zin_template.config.x11_write_buffer_size]u8 = undefined;
-    var read_buffer: [zin_template.config.x11_read_buffer_size]u8 = undefined;
+    var write_buffer: [common.config.x11_write_buffer_size]u8 = undefined;
+    var read_buffer: [common.config.x11_read_buffer_size]u8 = undefined;
 
     pub var conn: ?Connection = null;
     // all decls in the i namespace are guaranteed to be initialized while conn
@@ -836,7 +836,7 @@ pub const global = struct {
     var next_queue_order: u32 = 0;
     var window_custom_states: WindowCustomStates = .{};
 
-    pub fn windowCustomState(comptime window_id: zin_template.WindowId) *WindowCustomState(window_id) {
+    pub fn windowCustomState(comptime window_id: common.WindowId) *WindowCustomState(window_id) {
         return &@field(window_custom_states, @tagName(window_id));
     }
     pub fn onConnected() void {
@@ -885,8 +885,8 @@ const WindowState = union(enum) {
     destroyed,
 };
 const QueuedWindow = struct {
-    size: zin_template.WindowSizeInit,
-    pos: ?zin_template.XY(i32),
+    size: common.WindowSizeInit,
+    pos: ?common.XY(i32),
     platform: CreateWindowOptions,
     damaged: bool = false,
     create_order: u32,
@@ -894,7 +894,7 @@ const QueuedWindow = struct {
     foreground_order: ?u32 = null,
 };
 const CreatedWindow = struct {
-    size: zin_template.XY(i32),
+    size: common.XY(i32),
     damaged: bool,
     presenter: ?x11.Presenter = null,
 };
@@ -904,7 +904,7 @@ fn nextQueueOrder() u32 {
     return global.next_queue_order;
 }
 
-fn eventWindow(x11_window: x11.Window) ?zin_template.WindowId {
+fn eventWindow(x11_window: x11.Window) ?common.WindowId {
     const window_id = global.conn.?.windowFromX11Id(x11_window) orelse {
         log.debug("ignoring X11 event for window {} zin did not create", .{@backingInt(x11_window)});
         return null;
@@ -944,7 +944,7 @@ fn readEvent(source: *x11.Source, comptime category: x11.ServerMsgCategory) !@fi
 }
 
 /// Something other than the app destroyed the window.
-fn onServerDestroyed(comptime window_id: zin_template.WindowId) error{WriteFailed}!void {
+fn onServerDestroyed(comptime window_id: common.WindowId) error{WriteFailed}!void {
     const created = global.window_states[@backingInt(window_id)].created;
     // the pixmaps may never have been created, so their frees can fail too
     try freeWindowResources(window_id, created.presenter != null);
@@ -960,7 +960,7 @@ fn onServerDestroyed(comptime window_id: zin_template.WindowId) error{WriteFaile
 }
 
 /// Frees the resources zin creates with a window, which outlive it.
-fn freeWindowResources(comptime window_id: zin_template.WindowId, has_pixmaps: bool) error{WriteFailed}!void {
+fn freeWindowResources(comptime window_id: common.WindowId, has_pixmaps: bool) error{WriteFailed}!void {
     const conn = &global.conn.?;
     if (!try conn.canWrite()) return;
     if (has_pixmaps) {
@@ -970,10 +970,10 @@ fn freeWindowResources(comptime window_id: zin_template.WindowId, has_pixmaps: b
     }
     conn.sink.FreeGc(gcFromWindow(conn.windowXid(window_id))) catch |e| return conn.teeWriteError(e);
 }
-fn WindowCustomState(window_id: zin_template.WindowId) type {
+fn WindowCustomState(window_id: common.WindowId) type {
     return struct {
         client_size: if (window_id.getConfig().window_size_events)
-            zin_template.XY(i32)
+            common.XY(i32)
         else
             void = if (window_id.getConfig().window_size_events)
             .{ .x = 0, .y = 0 }
@@ -997,21 +997,21 @@ fn WindowCustomState(window_id: zin_template.WindowId) type {
 const WindowCustomStates = blk: {
     var types: [window_count]type = undefined;
     var attrs: [window_count]std.lang.Type.Struct.FieldAttributes = undefined;
-    for (&types, &attrs, std.meta.tags(zin_template.WindowId)) |*T, *attr, window_id| {
+    for (&types, &attrs, std.meta.tags(common.WindowId)) |*T, *attr, window_id| {
         T.* = WindowCustomState(window_id);
         attr.* = .{ .default_value_ptr = &(WindowCustomState(window_id){}) };
     }
-    break :blk @Struct(.auto, null, std.meta.fieldNames(zin_template.WindowId), &types, &attrs);
+    break :blk @Struct(.auto, null, std.meta.fieldNames(common.WindowId), &types, &attrs);
 };
 
 const WindowAndTimerId = blk: {
     var types: [window_count]type = undefined;
     var attrs: [window_count]std.lang.Type.Union.FieldAttributes = undefined;
-    for (&types, &attrs, std.meta.tags(zin_template.WindowId)) |*T, *attr, window_id| {
+    for (&types, &attrs, std.meta.tags(common.WindowId)) |*T, *attr, window_id| {
         T.* = window_id.getConfig().TimerId();
         attr.* = .{ .@"align" = if (T.* == noreturn) 1 else null };
     }
-    break :blk @Union(.auto, zin_template.WindowId, std.meta.fieldNames(zin_template.WindowId), &types, &attrs);
+    break :blk @Union(.auto, common.WindowId, std.meta.fieldNames(common.WindowId), &types, &attrs);
 };
 
 const Timer = struct {
@@ -1053,11 +1053,11 @@ pub fn x11Source() !*x11.Source {
     return &global.conn.?.source;
 }
 
-fn windowCallback(comptime window_id: zin_template.WindowId) *const fn (zin_template.Callback(window_id)) void {
+fn windowCallback(comptime window_id: common.WindowId) *const fn (common.Callback(window_id)) void {
     return @ptrCast(@alignCast(global.callbacks[@backingInt(window_id)].?));
 }
 
-pub fn window(window_id: zin_template.WindowId) type {
+pub fn window(window_id: common.WindowId) type {
     const config = window_id.getConfig();
 
     return struct {
@@ -1071,8 +1071,8 @@ pub fn window(window_id: zin_template.WindowId) type {
         }
 
         pub fn registerClass(
-            comptime def: zin_template.WindowClassDefinition(window_id),
-            runtime_config: zin_template.WindowClassRuntimeConfig,
+            comptime def: common.WindowClassDefinition(window_id),
+            runtime_config: common.WindowClassRuntimeConfig,
         ) void {
             _ = runtime_config;
             std.debug.assert(global.callbacks[@backingInt(window_id)] == null);
@@ -1099,7 +1099,7 @@ pub fn window(window_id: zin_template.WindowId) type {
                 .queued, .created, .server_destroyed => {},
             }
         }
-        pub fn create(opt: zin_template.CreateWindowOptions) zin_template.CreateWindowError!void {
+        pub fn create(opt: common.CreateWindowOptions) common.CreateWindowError!void {
             panicIfErrorReturned();
             if (global.callbacks[@backingInt(window_id)] == null) @panic("create called before registerClass");
             switch (state().*) {
@@ -1122,8 +1122,8 @@ pub fn window(window_id: zin_template.WindowId) type {
             if (comptime window_id.getConfig().window_size_events) windowCallback(window_id)(.created);
         }
         fn writeCreate(
-            size_init: zin_template.WindowSizeInit,
-            pos: ?zin_template.XY(i32),
+            size_init: common.WindowSizeInit,
+            pos: ?common.XY(i32),
             platform: *const CreateWindowOptions,
             damaged: bool,
         ) error{WriteFailed}!void {
@@ -1160,7 +1160,7 @@ pub fn window(window_id: zin_template.WindowId) type {
             global.windowCustomState(window_id).onDestroyed();
             if (comptime window_id.getConfig().destroyed_events) windowCallback(window_id)(.{ .destroyed = .app });
         }
-        pub fn getClientSize() zin_template.XY(i32) {
+        pub fn getClientSize() common.XY(i32) {
             if (!window_id.getConfig().window_size_events) @compileError("getClientSize disabled because window_size_events is false");
             panicIfAppDoesntHave("getClientSize");
             switch (state().*) {
@@ -1230,7 +1230,7 @@ pub fn window(window_id: zin_template.WindowId) type {
             panicIfErrorReturned();
             panicIfAppDoesntHave("startTimer");
             const timers = &global.windowCustomState(window_id).timers;
-            timers[zin_template.intFromTimerId(usize, window_id.getConfig().TimerId(), id)] = .{
+            timers[common.intFromTimerId(usize, window_id.getConfig().TimerId(), id)] = .{
                 .start = .now(global.i.socket_reader.io, .awake),
                 .duration_nanos = nanos,
             };
@@ -1242,7 +1242,7 @@ pub fn gcFromWindow(id: x11.Window) x11.GraphicsContext {
     const off = global.conn.?.id_range.offset(@fromBackingInt(@intCast(@backingInt(id)))).?;
     return global.conn.?.id_range.addAssumeCapacity(off + 1).graphicsContext();
 }
-fn windowPixelSizeFromInit(init: zin_template.WindowSizeInit, dpi_scale: DpiScale) zin_template.XY(i32) {
+fn windowPixelSizeFromInit(init: common.WindowSizeInit, dpi_scale: DpiScale) common.XY(i32) {
     return switch (init) {
         .default => @panic("todo"),
         // !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
@@ -1282,9 +1282,9 @@ pub const CreateWindowOptions = struct {
 };
 
 fn createWindow(
-    config: *const zin_template.WindowConfigData,
-    size: zin_template.XY(i32),
-    maybe_pos: ?zin_template.XY(i32),
+    config: *const common.WindowConfigData,
+    size: common.XY(i32),
+    maybe_pos: ?common.XY(i32),
     bg: u32,
     id: x11.Window,
     opt: *const CreateWindowOptions,
@@ -1440,7 +1440,7 @@ pub fn asciiFromKeysym(vk: VirtualKey) ?u8 {
     };
 }
 
-fn mouseButtonFromMsg(detail: u8) ?zin_template.MouseButtonId {
+fn mouseButtonFromMsg(detail: u8) ?common.MouseButtonId {
     return switch (detail) {
         1 => .left,
         2 => .middle,
@@ -1450,7 +1450,7 @@ fn mouseButtonFromMsg(detail: u8) ?zin_template.MouseButtonId {
 }
 
 /// The X server reports a wheel as presses of buttons 4 to 7, one per notch.
-fn mouseScrollFromMsg(detail: u8) ?zin_template.XY(f32) {
+fn mouseScrollFromMsg(detail: u8) ?common.XY(f32) {
     return switch (detail) {
         4 => .{ .x = 0, .y = 1 },
         5 => .{ .x = 0, .y = -1 },
@@ -1460,7 +1460,7 @@ fn mouseScrollFromMsg(detail: u8) ?zin_template.XY(f32) {
     };
 }
 
-fn drawWindow(comptime window_id: zin_template.WindowId) error{WriteFailed}!enum { rendered, not_ready } {
+fn drawWindow(comptime window_id: common.WindowId) error{WriteFailed}!enum { rendered, not_ready } {
     if (!try global.conn.?.canWrite()) return .not_ready;
     const created = &global.window_states[@backingInt(window_id)].created;
     const config = window_id.getConfig();
@@ -1481,7 +1481,7 @@ fn drawWindow(comptime window_id: zin_template.WindowId) error{WriteFailed}!enum
     const back_pixmap = created.presenter.?.beginFrame() orelse return .not_ready;
     created.damaged = false;
 
-    var text_id_check: zin_template.TextIdCheck(config.TextId) = .{};
+    var text_id_check: common.TextIdCheck(config.TextId) = .{};
     windowCallback(window_id)(.{ .draw = .{
         .window = xid,
         .pixmap = back_pixmap,
@@ -1505,7 +1505,7 @@ fn drawWindow(comptime window_id: zin_template.WindowId) error{WriteFailed}!enum
 /// damaged ones. Returns how many it drew.
 pub fn x11UpdateWindows() error{WriteFailed}!usize {
     var update_count: usize = 0;
-    inline for (comptime std.meta.tags(zin_template.WindowId)) |window_id| {
+    inline for (comptime std.meta.tags(common.WindowId)) |window_id| {
         // the app quit, it gets no more callbacks
         if (global.conn.?.status == .quit_requested) return update_count;
         if (window_id.getConfig().window_size_events) {
@@ -1653,7 +1653,7 @@ const Timeout = union(enum) {
     none,
     nanos: u64,
     expired: WindowAndTimerId,
-    pub fn initExpired(comptime window_id: zin_template.WindowId, timer_id: window_id.getConfig().TimerId()) Timeout {
+    pub fn initExpired(comptime window_id: common.WindowId, timer_id: window_id.getConfig().TimerId()) Timeout {
         return switch (window_id) {
             inline else => |case_window_id| .{ .expired = @unionInit(WindowAndTimerId, @tagName(case_window_id), timer_id) },
         };
@@ -1678,7 +1678,7 @@ fn debugPanic(comptime fmt: []const u8, args: anytype) void {
 
 fn getTimerMinTimeout(maybe_now_ref: *?std.Io.Timestamp) Timeout {
     var maybe_min_nanos: ?u64 = null;
-    inline for (comptime std.meta.tags(zin_template.WindowId)) |window_id| {
+    inline for (comptime std.meta.tags(common.WindowId)) |window_id| {
         const timers = &global.windowCustomState(window_id).timers;
         for (timers, 0..) |maybe_timer, timer_index| {
             const timer = maybe_timer orelse continue;
@@ -1686,7 +1686,7 @@ fn getTimerMinTimeout(maybe_now_ref: *?std.Io.Timestamp) Timeout {
             const TimerId = window_id.getConfig().TimerId();
             if (diff_nanos >= timer.duration_nanos) {
                 timers[timer_index].?.start = maybe_now_ref.*.?;
-                return .initExpired(window_id, zin_template.timerIdFromInt(TimerId, timer_index));
+                return .initExpired(window_id, common.timerIdFromInt(TimerId, timer_index));
             }
             maybe_min_nanos = minTimeoutNanos(maybe_min_nanos, timer.duration_nanos - diff_nanos);
         }
@@ -1875,7 +1875,7 @@ pub fn x11HandleMessage(source: *x11.Source, msg_kind: x11.ServerMsgKind) !void 
                         if (maybe_scale) |scale| {
                             ready.dpi_scale = .{ .val = scale };
                             if (old.val != scale) {
-                                inline for (comptime std.meta.tags(zin_template.WindowId)) |window_id| {
+                                inline for (comptime std.meta.tags(common.WindowId)) |window_id| {
                                     if (global.conn.?.status == .quit_requested) return;
                                     if (window_id.getConfig().dpi_events) {
                                         switch (global.window_states[@backingInt(window_id)]) {
@@ -1892,7 +1892,7 @@ pub fn x11HandleMessage(source: *x11.Source, msg_kind: x11.ServerMsgKind) !void 
             }
 
             const remaining = source.replyRemainingSize();
-            if (zin_template.config.x11_on_unhandled_reply) |func| {
+            if (common.config.x11_on_unhandled_reply) |func| {
                 try func(reply.flexible, reply.sequence, reply.word_count);
                 // quitMainLoop shut the socket down, the rest of the reply
                 // doesn't matter
@@ -1930,7 +1930,7 @@ pub fn x11HandleMessage(source: *x11.Source, msg_kind: x11.ServerMsgKind) !void 
         .ButtonPress => {
             const event = try readEvent(source, .ButtonPress);
             const w = eventWindow(event.event) orelse return;
-            const pos: zin_template.XY(i32) = .{ .x = @intCast(event.event_x), .y = @intCast(event.event_y) };
+            const pos: common.XY(i32) = .{ .x = @intCast(event.event_x), .y = @intCast(event.event_y) };
             if (mouseScrollFromMsg(event.button)) |scroll| {
                 switch (w) {
                     inline else => |window_id| if (window_id.getConfig().mouse_events) {
@@ -2167,7 +2167,7 @@ fn eventPresenter(x11_window: x11.Window) ?*x11.Presenter {
     return null;
 }
 
-fn keyFromX11(direction: enum { up, down }, keycode: u8, mask: x11.KeyButtonMask, keysym: x11.charset.Combined) zin_template.Key {
+fn keyFromX11(direction: enum { up, down }, keycode: u8, mask: x11.KeyButtonMask, keysym: x11.charset.Combined) common.Key {
     return .{
         .kind = switch (direction) {
             .up => .up,
@@ -2192,13 +2192,13 @@ pub const PolygonPoint = struct {
     }
 };
 
-pub fn Draw(window_id: zin_template.WindowId) type {
+pub fn Draw(window_id: common.WindowId) type {
     return struct {
         window: x11.Window,
         pixmap: x11.Pixmap,
-        text_id_check: *zin_template.TextIdCheck(window_id.getConfig().TextId),
-        client_size: if (window_id.getConfig().window_size_events) zin_template.XY(i32) else void,
-        background: if (window_id.getConfig().dynamic_background) zin_template.Rgb8 else void,
+        text_id_check: *common.TextIdCheck(window_id.getConfig().TextId),
+        client_size: if (window_id.getConfig().window_size_events) common.XY(i32) else void,
+        background: if (window_id.getConfig().dynamic_background) common.Rgb8 else void,
 
         const Self = @This();
 
@@ -2206,7 +2206,7 @@ pub fn Draw(window_id: zin_template.WindowId) type {
             return self.pixmap.drawable();
         }
 
-        pub fn getDpiScale(self: *const Self) zin_template.XY(f32) {
+        pub fn getDpiScale(self: *const Self) common.XY(f32) {
             _ = self;
             if (!support_dpi_events) @compileError("cannot call getDpiScale without setting dpi_events to true");
             const dpi_scale = global.conn.?.state.ready.dpi_scale;
@@ -2244,7 +2244,7 @@ pub fn Draw(window_id: zin_template.WindowId) type {
             ) catch |e| return global.conn.?.setWriteError(e);
         }
 
-        pub fn rect(self: *const Self, r: zin_template.Rect, rgb: zin_template.Rgb8) void {
+        pub fn rect(self: *const Self, r: common.Rect, rgb: common.Rgb8) void {
             if (!shouldDraw()) return;
             global.conn.?.sink.ChangeGc(gcFromWindow(self.window), .{
                 .foreground = global.conn.?.x11FromRgb(rgb),
@@ -2261,7 +2261,7 @@ pub fn Draw(window_id: zin_template.WindowId) type {
             ) catch |e| return global.conn.?.setWriteError(e);
         }
 
-        pub fn text(self: *const Self, id: window_id.getConfig().TextId, t: []const u8, x: i32, y: i32, rgb: zin_template.Rgb8) void {
+        pub fn text(self: *const Self, id: window_id.getConfig().TextId, t: []const u8, x: i32, y: i32, rgb: common.Rgb8) void {
             self.text_id_check.onText(id);
             if (!shouldDraw()) return;
             const slice = x11.SliceWithMaxLen(u8, [*]const u8, 254){
@@ -2285,7 +2285,7 @@ pub fn Draw(window_id: zin_template.WindowId) type {
             ) catch |e| return global.conn.?.setWriteError(e);
         }
 
-        pub fn polygon(self: *const Self, points: []const PolygonPoint, rgb: zin_template.Rgb8) void {
+        pub fn polygon(self: *const Self, points: []const PolygonPoint, rgb: common.Rgb8) void {
             if (!shouldDraw()) return;
             if (points.len <= 1) return;
             global.conn.?.sink.ChangeGc(gcFromWindow(self.window), .{
