@@ -214,7 +214,14 @@ pub const ConnectError = union(enum) {
         }
     }
 };
-pub fn connect(thread: common.ThreadId, io: std.Io, environ: std.process.Environ, out_err: *ConnectError) error{X11Connect}!void {
+pub fn connect(
+    thread: common.ThreadId,
+    io: std.Io,
+    environ: std.process.Environ,
+    write_buffer: []u8,
+    read_buffer: []u8,
+    out_err: *ConnectError,
+) error{X11Connect}!void {
     enforceThread(thread);
     std.debug.assert(global.conn == null);
     errdefer {
@@ -254,7 +261,7 @@ pub fn connect(thread: common.ThreadId, io: std.Io, environ: std.process.Environ
             &host,
             &address,
             initial_stream,
-            &global.read_buffer,
+            read_buffer,
             .{ .order = if (global.use_auth) .auth_first else .no_auth_first },
         ) catch |err| switch (err) {
             error.AuthRejected => return out_err.set(.cant_authenticate),
@@ -293,7 +300,7 @@ pub fn connect(thread: common.ThreadId, io: std.Io, environ: std.process.Environ
         };
         break :screen_blk first_screen orelse return out_err.set(.no_screen);
     };
-    global.i.socket_writer = global.i.socket_reader.stream.writer(io, &global.write_buffer);
+    global.i.socket_writer = global.i.socket_reader.stream.writer(io, write_buffer);
     var sink: x11.RequestSink = .{ .writer = &global.i.socket_writer.interface };
 
     const id_range = x11.IdRange.init(global.i.setup.resource_id_base, global.i.setup.resource_id_mask) catch
@@ -814,8 +821,6 @@ pub const global = struct {
     var process_init_check: common.ProcessInitCheck = .{};
     var thread_init_checks: [@typeInfo(common.ThreadId).@"enum".field_names.len]common.ThreadInitCheck = @splat(.{});
     var use_auth: bool = true;
-    var write_buffer: [common.config.x11_write_buffer_size]u8 = undefined;
-    var read_buffer: [common.config.x11_read_buffer_size]u8 = undefined;
 
     pub var conn: ?Connection = null;
     // all decls in the i namespace are guaranteed to be initialized while conn

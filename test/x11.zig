@@ -254,6 +254,8 @@ const FakeServer = struct {
     in_len: usize = 0,
     /// the sequence of the last request received
     sequence: u16 = 0,
+    conn_write_buffer: [zin.default_conn_write_size]u8 = undefined,
+    conn_read_buffer: [zin.default_conn_read_size]u8 = undefined,
 
     fn listen() FakeServer {
         // Port 0 lets the OS pick a free port. The tests run in parallel and
@@ -685,7 +687,7 @@ fn connect(server: *FakeServer) void {
     connectTo(server, &err) catch std.debug.panic("connect failed: {f}", .{err});
     thread.join();
 }
-fn connectTo(server: *const FakeServer, err: *zin.X11ConnectError) error{X11Connect}!void {
+fn connectTo(server: *FakeServer, err: *zin.X11ConnectError) error{X11Connect}!void {
     if (builtin.os.tag == .windows) {
         // zigx reads these from the process environment on Windows
         var display: [32:0]u16 = undefined;
@@ -695,12 +697,12 @@ fn connectTo(server: *const FakeServer, err: *zin.X11ConnectError) error{X11Conn
         display[display_utf8.len] = 0;
         setEnv(std.unicode.wtf8ToWtf16LeStringLiteral("DISPLAY"), &display);
         setEnv(std.unicode.wtf8ToWtf16LeStringLiteral("XAUTHORITY"), std.unicode.wtf8ToWtf16LeStringLiteral("/nonexistent"));
-        return zin.x11Connect(.main, io, .{ .block = .global }, err);
+        return zin.x11Connect(.main, io, .{ .block = .global }, &server.conn_write_buffer, &server.conn_read_buffer, err);
     } else {
         var display_buf: [64]u8 = undefined;
         const display = std.fmt.bufPrintSentinel(&display_buf, "DISPLAY=127.0.0.1:{}", .{server.display_num}, 0) catch unreachable;
         var env = [_:null]?[*:0]const u8{ display.ptr, "XAUTHORITY=/nonexistent" };
-        return zin.x11Connect(.main, io, .{ .block = .{ .slice = &env } }, err);
+        return zin.x11Connect(.main, io, .{ .block = .{ .slice = &env } }, &server.conn_write_buffer, &server.conn_read_buffer, err);
     }
 }
 fn setEnv(name: [*:0]const u16, value: [*:0]const u16) void {
@@ -1064,7 +1066,7 @@ fn widthWithResources(resources: Resources) u16 {
 fn testResourceDatabase() void {
     // bigger than zin's read buffer, with the Xft.dpi line across its end
     {
-        const buffer_size = zin.config.x11_read_buffer_size;
+        const buffer_size = zin.default_conn_read_size;
         var buf: [buffer_size * 3]u8 = undefined;
         var w: std.Io.Writer = .fixed(&buf);
         while (w.end + "Xcursor.theme:\tAdwaita\n".len <= buffer_size - 10) w.writeAll("Xcursor.theme:\tAdwaita\n") catch unreachable;

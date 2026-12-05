@@ -95,12 +95,17 @@ pub fn main(init: std.process.Init.Minimal) !void {
     if (zin.threadInit(.main)) |err| std.debug.panic("{f}", .{err});
     defer zin.threadDeinit(.main);
 
+    var conn_write_buffer: [zin.default_conn_write_size]u8 = undefined;
+    var conn_read_buffer: [zin.default_conn_read_size]u8 = undefined;
+
     {
         var err: zin.X11ConnectError = undefined;
         zin.x11Connect(
             .main,
             std.Io.Threaded.global_single_threaded.io(),
             init.environ,
+            &conn_write_buffer,
+            &conn_read_buffer,
             &err,
         ) catch std.debug.panic("X11 connect failed: {f}", .{err});
     }

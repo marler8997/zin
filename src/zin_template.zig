@@ -26,7 +26,6 @@ pub fn configure(options: ConfigureOptions) type {
         pub const threadInit = zin_template.threadInit;
         pub const threadDeinit = zin_template.threadDeinit;
         pub const X11ConnectError = zin_template.X11ConnectError;
-        pub const x11Connect = zin_template.x11Connect;
         pub const x11Disconnect = zin_template.x11Disconnect;
         pub const UnicodeKeyboardState = zin_template.UnicodeKeyboardState;
         pub const Key = common.Key;
@@ -49,6 +48,26 @@ pub fn configure(options: ConfigureOptions) type {
         pub const scale = common.scale;
         pub const PolygonPoint = zin_template.PolygonPoint;
         pub const fmtEnum = zin_template.fmtEnum;
+
+        pub const default_conn_write_size = 3000;
+        pub const default_conn_read_size = 1000;
+
+        /// Connects to the X11 server on `thread`, the thread that services the
+        /// connection. The connection writes through `write_buffer` and reads
+        /// through `read_buffer` until x11Disconnect, so both must outlive it.
+        pub fn x11Connect(
+            thread: common.ThreadId,
+            io: std.Io,
+            environ: std.process.Environ,
+            write_buffer: []u8,
+            read_buffer: []u8,
+            err: *zin_template.X11ConnectError,
+        ) error{X11Connect}!void {
+            switch (common.platform_kind) {
+                .x11 => try x11.connect(thread, io, environ, write_buffer, read_buffer, err),
+                .win32, .macos => common.platform.enforceThread(thread),
+            }
+        }
     };
 }
 
@@ -97,15 +116,6 @@ pub const X11ConnectError = if (common.platform_kind == .x11) x11.ConnectError e
         unreachable;
     }
 };
-/// Connects to the X11 server on `thread`, the thread that services the
-/// connection. For non-X11 platforms does nothing.
-pub const x11Connect = if (common.platform_kind == .x11) x11.connect else connectNoOp;
-fn connectNoOp(thread: common.ThreadId, io: std.Io, environ: std.process.Environ, err: *X11ConnectError) error{X11Connect}!void {
-    common.platform.enforceThread(thread);
-    _ = io;
-    _ = environ;
-    _ = err;
-}
 pub const x11Disconnect = if (common.platform_kind == .x11) x11.disconnect else disconnectNoOp;
 fn disconnectNoOp(thread: common.ThreadId) void {
     common.platform.enforceThread(thread);
