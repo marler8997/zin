@@ -51,6 +51,8 @@ const fixed_ids_per_window: comptime_int = @typeInfo(FixedWindowObject).@"enum".
 
 pub const Connection = struct {
     sink: x11.RequestSink,
+    /// What `sink` writes through. It holds the error of a failed write.
+    socket_writer: *std.Io.net.Stream.Writer,
     source: x11.Source,
     id_range: x11.IdRange,
     depth: x11.Depth,
@@ -108,7 +110,7 @@ pub const Connection = struct {
         }
         std.debug.assert(conn.status == .running);
         conn.status = .write_failed;
-        log.err("write to X11 socket failed with {t}", .{global.i.socket_writer.err.?});
+        log.err("write to X11 socket failed with {t}", .{conn.socket_writer.err.?});
     }
     pub fn teeWriteError(conn: *Connection, e: error{WriteFailed}) error{WriteFailed} {
         conn.setWriteError(e);
@@ -333,6 +335,7 @@ pub fn connect(
 
     global.conn = .{
         .sink = sink,
+        .socket_writer = &global.i.socket_writer,
         .source = source,
         .id_range = id_range,
         .depth = depth,
@@ -1494,6 +1497,8 @@ fn drawWindow(comptime window_id: common.WindowId) error{WriteFailed}!enum { ren
 
     var text_id_check: common.TextIdCheck(config.TextId) = .{};
     windowCallback(window_id)(.{ .draw = .{
+        .conn = &global.conn.?,
+        .window_state = &global.window_states[@backingInt(window_id)],
         .window = xid,
         .pixmap = back_pixmap,
         .text_id_check = &text_id_check,
@@ -2205,6 +2210,8 @@ pub const PolygonPoint = struct {
 
 pub fn Draw(window_id: common.WindowId) type {
     return struct {
+        conn: *Connection,
+        window_state: *WindowState,
         window: x11.Window,
         pixmap: x11.Pixmap,
         text_id_check: *common.TextIdCheck(window_id.getConfig().TextId),
@@ -2218,32 +2225,31 @@ pub fn Draw(window_id: common.WindowId) type {
         }
 
         pub fn getDpiScale(self: *const Self) common.XY(f32) {
-            _ = self;
             if (!support_dpi_events) @compileError("cannot call getDpiScale without setting dpi_events to true");
-            const dpi_scale = global.conn.?.state.ready.dpi_scale;
+            const dpi_scale = self.conn.state.ready.dpi_scale;
             return .{ .x = dpi_scale.val, .y = dpi_scale.val };
         }
 
-        fn shouldDraw() bool {
-            switch (global.window_states[@backingInt(window_id)]) {
+        fn shouldDraw(self: *const Self) bool {
+            switch (self.window_state.*) {
                 .created => {},
                 .destroyed => @panic("drawing on a window the app destroyed"),
                 .not_created, .queued, .server_destroyed => @panic("drawing outside the window's draw callback"),
             }
-            return global.conn.?.status == .running;
+            return self.conn.status == .running;
         }
 
         pub fn clear(self: *const Self) void {
-            if (!shouldDraw()) return;
+            if (!self.shouldDraw()) return;
             const rgb = if (comptime window_id.getConfig().dynamic_background)
                 self.background
             else
                 window_id.getConfig().background;
             const drawable = self.x11Drawable();
-            global.conn.?.sink.ChangeGc(gcFromWindow(self.window), .{
-                .foreground = global.conn.?.x11FromRgb(rgb),
-            }) catch |e| return global.conn.?.setWriteError(e);
-            global.conn.?.sink.PolyFillRectangle(
+            self.conn.sink.ChangeGc(gcFromWindow(self.window), .{
+                .foreground = self.conn.x11FromRgb(rgb),
+            }) catch |e| return self.conn.setWriteError(e);
+            self.conn.sink.PolyFillRectangle(
                 drawable,
                 gcFromWindow(self.window),
                 .initAssume(&[_]x11.Rectangle{.{
@@ -2252,15 +2258,15 @@ pub fn Draw(window_id: common.WindowId) type {
                     .width = @intCast(self.client_size.x),
                     .height = @intCast(self.client_size.y),
                 }}),
-            ) catch |e| return global.conn.?.setWriteError(e);
+            ) catch |e| return self.conn.setWriteError(e);
         }
 
         pub fn rect(self: *const Self, r: common.Rect, rgb: common.Rgb8) void {
-            if (!shouldDraw()) return;
-            global.conn.?.sink.ChangeGc(gcFromWindow(self.window), .{
-                .foreground = global.conn.?.x11FromRgb(rgb),
-            }) catch |e| return global.conn.?.setWriteError(e);
-            global.conn.?.sink.PolyFillRectangle(
+            if (!self.shouldDraw()) return;
+            self.conn.sink.ChangeGc(gcFromWindow(self.window), .{
+                .foreground = self.conn.x11FromRgb(rgb),
+            }) catch |e| return self.conn.setWriteError(e);
+            self.conn.sink.PolyFillRectangle(
                 self.x11Drawable(),
                 gcFromWindow(self.window),
                 .initAssume(&[_]x11.Rectangle{.{
@@ -2269,21 +2275,21 @@ pub fn Draw(window_id: common.WindowId) type {
                     .width = @intCast(r.right - r.left),
                     .height = @intCast(r.bottom - r.top),
                 }}),
-            ) catch |e| return global.conn.?.setWriteError(e);
+            ) catch |e| return self.conn.setWriteError(e);
         }
 
         pub fn text(self: *const Self, id: window_id.getConfig().TextId, t: []const u8, x: i32, y: i32, rgb: common.Rgb8) void {
             self.text_id_check.onText(id);
-            if (!shouldDraw()) return;
+            if (!self.shouldDraw()) return;
             const slice = x11.SliceWithMaxLen(u8, [*]const u8, 254){
                 .ptr = t.ptr,
                 .len = std.math.cast(u8, t.len) orelse std.debug.panic("TODO: handle text with {} bytes", .{t.len}),
             };
-            global.conn.?.sink.ChangeGc(gcFromWindow(self.window), .{
+            self.conn.sink.ChangeGc(gcFromWindow(self.window), .{
                 .background = 0, // TODO: how do we declare this as transparent?
-                .foreground = global.conn.?.x11FromRgb(rgb),
-            }) catch |e| return global.conn.?.setWriteError(e);
-            global.conn.?.sink.PolyText8(
+                .foreground = self.conn.x11FromRgb(rgb),
+            }) catch |e| return self.conn.setWriteError(e);
+            self.conn.sink.PolyText8(
                 self.x11Drawable(),
                 gcFromWindow(self.window),
                 .{
@@ -2293,27 +2299,27 @@ pub fn Draw(window_id: common.WindowId) type {
                 &[_]x11.TextItem8{
                     .{ .text_element = .{ .delta = 0, .string = slice } },
                 },
-            ) catch |e| return global.conn.?.setWriteError(e);
+            ) catch |e| return self.conn.setWriteError(e);
         }
 
         pub fn polygon(self: *const Self, points: []const PolygonPoint, rgb: common.Rgb8) void {
-            if (!shouldDraw()) return;
+            if (!self.shouldDraw()) return;
             if (points.len <= 1) return;
-            global.conn.?.sink.ChangeGc(gcFromWindow(self.window), .{
-                .foreground = global.conn.?.x11FromRgb(rgb),
-            }) catch |e| return global.conn.?.setWriteError(e);
+            self.conn.sink.ChangeGc(gcFromWindow(self.window), .{
+                .foreground = self.conn.x11FromRgb(rgb),
+            }) catch |e| return self.conn.setWriteError(e);
             var point_sink: x11.PolyPointSink = .{
                 .kind = .{ .fill = .non_convex },
                 .coordinate_mode = .origin,
                 .drawable = self.x11Drawable(),
                 .gc = gcFromWindow(self.window),
             };
-            defer point_sink.endSetMsgSize(global.conn.?.sink.writer);
+            defer point_sink.endSetMsgSize(self.conn.sink.writer);
             for (points) |p| {
                 point_sink.write(
-                    &global.conn.?.sink,
+                    &self.conn.sink,
                     p.x_point,
-                ) catch |e| return global.conn.?.setWriteError(e);
+                ) catch |e| return self.conn.setWriteError(e);
             }
         }
     };

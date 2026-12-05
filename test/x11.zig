@@ -9,15 +9,18 @@
 const builtin = @import("builtin");
 const std = @import("std");
 const zin = @import("zin_template").configure(.{
+    .ThreadId = ThreadId,
+    .WindowId = WindowId,
     .x11_on_unhandled_reply = onUnhandledReply,
 });
 const x11 = zin.platform.x11;
 const win32 = zin.platform.win32;
 
 pub const zin_config: zin.Config = .{
-    .ThreadId = enum { main },
+    .ThreadId = ThreadId,
     .WindowId = WindowId,
 };
+const ThreadId = enum { main };
 var unhandled_reply: enum { ignore, quit } = .ignore;
 fn onUnhandledReply(flexible: u8, sequence: u16, word_count: u32) error{ ReadFailed, EndOfStream, Protocol }!void {
     _ = flexible;

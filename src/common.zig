@@ -41,6 +41,14 @@ pub const X11ConnectOptions = struct {
 };
 
 pub const ConfigureOptions = struct {
+    /// An enum with a tag for each thread that uses zin. A thread passes its
+    /// tag to threadInit, and calls that take a thread check that they run on
+    /// it.
+    ThreadId: type,
+    /// An enum with a tag for each window. It declares
+    /// `fn getConfig(self: WindowId) WindowConfigData` to configure each
+    /// window at comptime.
+    WindowId: type,
     /// Called for a reply to a request the app sent itself. It reads the
     /// reply through x11Source(), and its ReadFailed and EndOfStream must
     /// come from that.

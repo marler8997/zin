@@ -7,7 +7,11 @@ const cg = @import("macos/cg.zig");
 const log = std.log.scoped(.macos);
 
 extern "c" fn NSApplicationLoad() c_char;
-extern "c" fn pthread_main_np() c_int;
+pub extern "c" fn pthread_main_np() c_int;
+
+pub const global = struct {
+    pub var process_init_check: common.ProcessInitCheck = .{};
+};
 
 pub fn processInit(opt: common.ProcessInitOptions) common.ProcessInitError!void {
     _ = opt;
@@ -22,24 +26,6 @@ pub const ThreadInitError = struct {
         unreachable;
     }
 };
-
-pub fn threadInit(id: common.ThreadId) ?ThreadInitError {
-    global.process_init_check.enforce();
-    if (std.debug.runtime_safety and 0 == pthread_main_np()) std.debug.panic(
-        "threadInit(.{t}) was not called on the main thread, which AppKit requires",
-        .{id},
-    );
-    global.thread_init_checks[@backingInt(id)].onThreadInit(id);
-    return null;
-}
-pub fn threadDeinit(id: common.ThreadId) void {
-    global.thread_init_checks[@backingInt(id)].onThreadDeinit(id);
-}
-/// Panics with runtime safety unless called on the thread that called
-/// threadInit with `id`.
-pub fn enforceThread(id: common.ThreadId) void {
-    global.thread_init_checks[@backingInt(id)].enforce(id);
-}
 
 fn modalAlert(
     title: [*:0]const u8,
@@ -113,100 +99,10 @@ pub fn panic(panic_opt: common.PanicOptions) type {
 
 pub const min_timer_id_int = 0;
 
-const window_count = @typeInfo(common.WindowId).@"enum".field_names.len;
-const global = struct {
-    var process_init_check: common.ProcessInitCheck = .{};
-    var thread_init_checks: [@typeInfo(common.ThreadId).@"enum".field_names.len]common.ThreadInitCheck = @splat(.{});
-    var classes: [window_count]?AnyZinView = @splat(null);
-    var windows: [window_count]?NSWindow = @splat(null);
-    var callbacks: [window_count]?*const anyopaque = @splat(null);
-};
-
-pub fn window(window_id: common.WindowId) type {
-    const config = window_id.getConfig();
-    _ = config;
-    return struct {
-        const Self = @This();
-
-        pub fn registerClass(
-            comptime def: common.WindowClassDefinition(window_id),
-            runtime_config: common.WindowClassRuntimeConfig,
-        ) void {
-            _ = runtime_config;
-            std.debug.assert(global.classes[@backingInt(window_id)] == null);
-            const view = ZinView(window_id, def).create();
-            global.classes[@backingInt(window_id)] = view.any();
-            global.callbacks[@backingInt(window_id)] = @ptrCast(def.callback);
-        }
-        pub fn unregisterClass() void {}
-        pub fn create(opt: common.CreateWindowOptions) common.CreateWindowError!void {
-            std.debug.assert(global.windows[@backingInt(window_id)] == null);
-            global.windows[@backingInt(window_id)] = try createWindow(
-                // global.classes[@intFromEnum(window_id)] orelse common.debugPanicOrUnreachable(
-                //     "registerClass was not called for window '{s}'",
-                //     .{@tagName(window_id)},
-                // ),
-                &opt,
-                global.classes[@backingInt(window_id)] orelse common.debugPanicOrUnreachable(
-                    "registerClass was not called for window '{s}'",
-                    .{@tagName(window_id)},
-                ),
-            );
-            if (comptime window_id.getConfig().window_size_events) {
-                const callback: *const fn (common.Callback(window_id)) void = @ptrCast(@alignCast(global.callbacks[@backingInt(window_id)].?));
-                callback(.created);
-            }
-        }
-        pub fn destroy() void {}
-        pub fn getClientSize() common.XY(i32) {
-            const ns_window = global.windows[@backingInt(window_id)] orelse
-                @panic("getClientSize called before the window's .created callback");
-            const view = ns_window.contentView();
-            return (AnyZinView{ .obj = view }).getClientSize();
-        }
-        pub fn show() void {
-            // createWindow already shows it, this is for a window hidden since
-            global.windows[@backingInt(window_id)].?.orderFront();
-        }
-        pub fn hide() void {
-            global.windows[@backingInt(window_id)].?.orderOut();
-        }
-        pub fn foreground() void {
-            global.windows[@backingInt(window_id)].?.makeKeyAndOrderFront();
-        }
-        pub fn invalidate() void {
-            const view = global.windows[@backingInt(window_id)].?.contentView();
-            return (AnyZinView{ .obj = view }).setNeedsDisplay(true);
-        }
-        pub fn startTimerMillis(id: window_id.getConfig().TimerId(), millis: u32) void {
-            startTimerNanos(id, std.time.ns_per_ms * @as(u64, millis));
-        }
-        pub fn startTimerNanos(id: window_id.getConfig().TimerId(), nanos: u64) void {
-            const view = global.windows[@backingInt(window_id)].?.contentView();
-            const seconds = @as(f64, @floatFromInt(nanos)) / std.time.ns_per_s;
-            const id_int = common.intFromTimerId(u32, window_id.getConfig().TimerId(), id);
-            const timer = getClass("NSTimer").msgSend(objc.Object, "scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:", .{
-                seconds,
-                view,
-                objc.sel("handleTimer:"),
-                // TODO: should we release this number?
-                NSNumber.numberWithUnsignedLong(id_int).obj, // Store timer ID in userInfo
-                true, // repeating
-            });
-            // Ensure the timer is retained and added to the current run loop
-            const run_loop = getClass("NSRunLoop").msgSend(objc.Object, "currentRunLoop", .{});
-            _ = run_loop.msgSend(void, "addTimer:forMode:", .{
-                timer,
-                NSString.stringWithUTF8String("NSRunLoopCommonModes").obj,
-            });
-        }
-    };
-}
-
 pub const WindowClass = struct {};
 pub const CreateWindowOptions = struct {};
 
-fn createWindow(
+pub fn createWindow(
     opt: *const common.CreateWindowOptions,
     view: AnyZinView,
 ) common.CreateWindowError!NSWindow {
@@ -548,7 +444,7 @@ pub fn mainLoop() !void {
 pub const CloseRequestCallback = fn () bool; // Return true to allow closing, false to prevent
 pub const CloseNotificationCallback = fn () void; // Called after window has been closed
 
-const AnyZinView = struct {
+pub const AnyZinView = struct {
     obj: objc.Object,
 
     pub fn setNeedsDisplay(self: AnyZinView, needs: bool) void {
@@ -569,8 +465,26 @@ const AnyZinView = struct {
         );
         return size;
     }
+
+    pub fn startTimer(self: AnyZinView, id_int: u32, nanos: u64) void {
+        const seconds = @as(f64, @floatFromInt(nanos)) / std.time.ns_per_s;
+        const timer = getClass("NSTimer").msgSend(objc.Object, "scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:", .{
+            seconds,
+            self.obj,
+            objc.sel("handleTimer:"),
+            // TODO: should we release this number?
+            NSNumber.numberWithUnsignedLong(id_int).obj, // Store timer ID in userInfo
+            true, // repeating
+        });
+        // Ensure the timer is retained and added to the current run loop
+        const run_loop = getClass("NSRunLoop").msgSend(objc.Object, "currentRunLoop", .{});
+        _ = run_loop.msgSend(void, "addTimer:forMode:", .{
+            timer,
+            NSString.stringWithUTF8String("NSRunLoopCommonModes").obj,
+        });
+    }
 };
-fn ZinView(
+pub fn ZinView(
     window_id: common.WindowId,
     classdef: common.WindowClassDefinition(window_id),
 ) type {
@@ -1151,7 +1065,7 @@ const NSRect = extern struct {
     size: NSSize,
 };
 
-const NSWindow = struct {
+pub const NSWindow = struct {
     obj: objc.Object,
     pub fn alloc() NSWindow {
         return .{ .obj = getClass("NSWindow").msgSend(objc.Object, "alloc", .{}) };
