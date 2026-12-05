@@ -8,7 +8,7 @@
 
 const builtin = @import("builtin");
 const std = @import("std");
-const zin = @import("zin");
+const zin = @import("zin_template").configure(.{});
 const x11 = zin.platform.x11;
 const win32 = zin.platform.win32;
 

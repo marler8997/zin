@@ -1,3 +1,4 @@
+const zin_template = @This();
 const builtin = @import("builtin");
 const std = @import("std");
 const build_options = @import("build_options");
@@ -9,6 +10,53 @@ pub const Rgb8 = @import("Rgb8.zig");
 
 const win32 = @import("win32.zig");
 const x11 = @import("x11.zig");
+
+pub const ConfigureOptions = struct {
+    // TODO: add options
+};
+
+pub fn configure(options: ConfigureOptions) type {
+    // TODO: use options
+    _ = options;
+    return struct {
+        pub const platform_kind = zin_template.platform_kind;
+        pub const platform = zin_template.platform;
+        pub const X11VisualType = zin_template.X11VisualType;
+        pub const Config = zin_template.Config;
+        pub const config = zin_template.config;
+        pub const L = zin_template.L;
+        pub const panic = zin_template.panic;
+        pub const Connection = zin_template.Connection;
+        pub const window = zin_template.window;
+        pub const processInit = zin_template.processInit;
+        pub const threadInit = zin_template.threadInit;
+        pub const threadDeinit = zin_template.threadDeinit;
+        pub const X11ConnectError = zin_template.X11ConnectError;
+        pub const x11Connect = zin_template.x11Connect;
+        pub const x11Disconnect = zin_template.x11Disconnect;
+        pub const UnicodeKeyboardState = zin_template.UnicodeKeyboardState;
+        pub const Key = zin_template.Key;
+        pub const XY = zin_template.XY;
+        pub const MouseButtonsDown = zin_template.MouseButtonsDown;
+        pub const WindowConfigData = zin_template.WindowConfigData;
+        pub const timerIdFromInt = zin_template.timerIdFromInt;
+        pub const DestroyedReason = zin_template.DestroyedReason;
+        pub const Callback = zin_template.Callback;
+        pub const MaybeWin32Icon = zin_template.MaybeWin32Icon;
+        pub const WindowClassDefinition = zin_template.WindowClassDefinition;
+        pub const HWND = zin_template.HWND;
+        pub const WPARAM = zin_template.WPARAM;
+        pub const LPARAM = zin_template.LPARAM;
+        pub const LRESULT = zin_template.LRESULT;
+        pub const CreateWindowOptions = zin_template.CreateWindowOptions;
+        pub const mainLoop = zin_template.mainLoop;
+        pub const quitMainLoop = zin_template.quitMainLoop;
+        pub const text = zin_template.text;
+        pub const scale = zin_template.scale;
+        pub const PolygonPoint = zin_template.PolygonPoint;
+        pub const fmtEnum = zin_template.fmtEnum;
+    };
+}
 
 const PlatformKind = enum {
     x11,

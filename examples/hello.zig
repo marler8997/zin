@@ -1,7 +1,7 @@
 const builtin = @import("builtin");
 const std = @import("std");
 const build_options = @import("build_options");
-const zin = @import("zin");
+const zin = @import("zin_template").configure(.{});
 const win32 = zin.platform.win32;
 
 pub const zin_config: zin.Config = .{

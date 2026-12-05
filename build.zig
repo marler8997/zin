@@ -23,29 +23,29 @@ pub fn build(b: *std.Build) void {
 
     const options = b.addOptions();
     options.addOption(bool, "x11", x11);
-    const zin_mod = b.addModule("zin", .{
-        .root_source_file = b.path("src/zin.zig"),
+    const zin_template_mod = b.addModule("zin_template", .{
+        .root_source_file = b.path("src/zin_template.zig"),
         .target = target,
         .optimize = optimize,
     });
-    zin_mod.addOptions("build_options", options);
+    zin_template_mod.addOptions("build_options", options);
 
     // all targets use win32 at the moment, some types in the common
     // code references win32 types
     if (import_win32) {
-        if (b.lazyDependency("win32", .{})) |dep| zin_mod.addImport("win32", dep.module("win32"));
+        if (b.lazyDependency("win32", .{})) |dep| zin_template_mod.addImport("win32", dep.module("win32"));
     }
 
     if (x11) {
         if (import_x11) {
-            if (b.lazyDependency("x11", .{})) |dep| zin_mod.addImport("x11", dep.module("x11"));
+            if (b.lazyDependency("x11", .{})) |dep| zin_template_mod.addImport("x11", dep.module("x11"));
         }
     } else switch (target.result.os.tag) {
         .windows => {},
         .macos => {
             if (import_objc) {
                 if (b.lazyDependency("objc", .{ .target = target, .optimize = optimize })) |dep| {
-                    zin_mod.addImport("objc", dep.module("objc"));
+                    zin_template_mod.addImport("objc", dep.module("objc"));
                 }
             }
             const coregraphics_h = b.addWriteFiles().add("c.h",
@@ -53,19 +53,19 @@ pub fn build(b: *std.Build) void {
                 \\// #include <CoreFoundation/CoreFoundation.h>
                 \\
             );
-            zin_mod.addImport("c", b.addTranslateC(.{
+            zin_template_mod.addImport("c", b.addTranslateC(.{
                 .root_source_file = coregraphics_h,
                 .target = target,
                 .optimize = optimize,
             }).createModule());
-            //zin_mod.linkFramework("Foundation");
-            zin_mod.linkFramework("AppKit", .{});
+            //zin_template_mod.linkFramework("Foundation");
+            zin_template_mod.linkFramework("AppKit", .{});
         },
         else => {},
     }
 
     const examples = b.step("examples", "Build/install all examples");
-    addExample(b, target, optimize, zin_mod, x11, examples, "hello");
+    addExample(b, target, optimize, zin_template_mod, x11, examples, "hello");
 
     const test_step = b.step("test", "Run all tests");
     if (x11) {
@@ -76,7 +76,7 @@ pub fn build(b: *std.Build) void {
                 .root_source_file = b.path("test/x11.zig"),
                 .target = target,
                 .optimize = optimize,
-                .imports = &.{.{ .name = "zin", .module = zin_mod }},
+                .imports = &.{.{ .name = "zin_template", .module = zin_template_mod }},
             }),
         });
         test_x11.dependOn(&b.addRunArtifact(exe).step);
@@ -127,7 +127,7 @@ fn addExample(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
     optimize: std.lang.OptimizeMode,
-    zin_mod: *std.Build.Module,
+    zin_template_mod: *std.Build.Module,
     x11: bool,
     examples_step: *std.Build.Step,
     name: []const u8,
@@ -144,7 +144,7 @@ fn addExample(
                 .target = target,
                 .optimize = optimize,
                 .imports = &.{
-                    .{ .name = "zin", .module = zin_mod },
+                    .{ .name = "zin_template", .module = zin_template_mod },
                     .{ .name = "build_options", .module = options.createModule() },
                 },
             }),

@@ -1,5 +1,5 @@
 const std = @import("std");
-const zin = @import("zin.zig");
+const zin_template = @import("zin_template.zig");
 const c = @import("c");
 const objc = @import("objc");
 const cg = @import("macos/cg.zig");
@@ -9,7 +9,7 @@ const log = std.log.scoped(.macos);
 extern "c" fn NSApplicationLoad() c_char;
 extern "c" fn pthread_main_np() c_int;
 
-pub fn processInit(opt: zin.ProcessInitOptions) zin.ProcessInitError!void {
+pub fn processInit(opt: zin_template.ProcessInitOptions) zin_template.ProcessInitError!void {
     _ = opt;
     global.process_init_check.onProcessInit();
     if (0 == NSApplicationLoad()) return error.NSApplicationLoadFailed;
@@ -23,7 +23,7 @@ pub const ThreadInitError = struct {
     }
 };
 
-pub fn threadInit(id: zin.ThreadId) ?ThreadInitError {
+pub fn threadInit(id: zin_template.ThreadId) ?ThreadInitError {
     global.process_init_check.enforce();
     if (std.debug.runtime_safety and 0 == pthread_main_np()) std.debug.panic(
         "threadInit(.{t}) was not called on the main thread, which AppKit requires",
@@ -32,12 +32,12 @@ pub fn threadInit(id: zin.ThreadId) ?ThreadInitError {
     global.thread_init_checks[@backingInt(id)].onThreadInit(id);
     return null;
 }
-pub fn threadDeinit(id: zin.ThreadId) void {
+pub fn threadDeinit(id: zin_template.ThreadId) void {
     global.thread_init_checks[@backingInt(id)].onThreadDeinit(id);
 }
 /// Panics with runtime safety unless called on the thread that called
 /// threadInit with `id`.
-pub fn enforceThread(id: zin.ThreadId) void {
+pub fn enforceThread(id: zin_template.ThreadId) void {
     global.thread_init_checks[@backingInt(id)].enforce(id);
 }
 
@@ -88,7 +88,7 @@ fn modalAlert(
 }
 
 threadlocal var thread_is_panicing = false;
-pub fn panic(panic_opt: zin.PanicOptions) type {
+pub fn panic(panic_opt: zin_template.PanicOptions) type {
     return std.debug.FullPanic(struct {
         pub fn panic(
             msg: []const u8,
@@ -113,24 +113,24 @@ pub fn panic(panic_opt: zin.PanicOptions) type {
 
 pub const min_timer_id_int = 0;
 
-const window_count = @typeInfo(zin.WindowId).@"enum".field_names.len;
+const window_count = @typeInfo(zin_template.WindowId).@"enum".field_names.len;
 const global = struct {
-    var process_init_check: zin.ProcessInitCheck = .{};
-    var thread_init_checks: [@typeInfo(zin.ThreadId).@"enum".field_names.len]zin.ThreadInitCheck = @splat(.{});
+    var process_init_check: zin_template.ProcessInitCheck = .{};
+    var thread_init_checks: [@typeInfo(zin_template.ThreadId).@"enum".field_names.len]zin_template.ThreadInitCheck = @splat(.{});
     var classes: [window_count]?AnyZinView = @splat(null);
     var windows: [window_count]?NSWindow = @splat(null);
     var callbacks: [window_count]?*const anyopaque = @splat(null);
 };
 
-pub fn window(window_id: zin.WindowId) type {
+pub fn window(window_id: zin_template.WindowId) type {
     const config = window_id.getConfig();
     _ = config;
     return struct {
         const Self = @This();
 
         pub fn registerClass(
-            comptime def: zin.WindowClassDefinition(window_id),
-            runtime_config: zin.WindowClassRuntimeConfig,
+            comptime def: zin_template.WindowClassDefinition(window_id),
+            runtime_config: zin_template.WindowClassRuntimeConfig,
         ) void {
             _ = runtime_config;
             std.debug.assert(global.classes[@backingInt(window_id)] == null);
@@ -139,26 +139,26 @@ pub fn window(window_id: zin.WindowId) type {
             global.callbacks[@backingInt(window_id)] = @ptrCast(def.callback);
         }
         pub fn unregisterClass() void {}
-        pub fn create(opt: zin.CreateWindowOptions) zin.CreateWindowError!void {
+        pub fn create(opt: zin_template.CreateWindowOptions) zin_template.CreateWindowError!void {
             std.debug.assert(global.windows[@backingInt(window_id)] == null);
             global.windows[@backingInt(window_id)] = try createWindow(
-                // global.classes[@intFromEnum(window_id)] orelse zin.debugPanicOrUnreachable(
+                // global.classes[@intFromEnum(window_id)] orelse zin_template.debugPanicOrUnreachable(
                 //     "registerClass was not called for window '{s}'",
                 //     .{@tagName(window_id)},
                 // ),
                 &opt,
-                global.classes[@backingInt(window_id)] orelse zin.debugPanicOrUnreachable(
+                global.classes[@backingInt(window_id)] orelse zin_template.debugPanicOrUnreachable(
                     "registerClass was not called for window '{s}'",
                     .{@tagName(window_id)},
                 ),
             );
             if (comptime window_id.getConfig().window_size_events) {
-                const callback: *const fn (zin.Callback(window_id)) void = @ptrCast(@alignCast(global.callbacks[@backingInt(window_id)].?));
+                const callback: *const fn (zin_template.Callback(window_id)) void = @ptrCast(@alignCast(global.callbacks[@backingInt(window_id)].?));
                 callback(.created);
             }
         }
         pub fn destroy() void {}
-        pub fn getClientSize() zin.XY(i32) {
+        pub fn getClientSize() zin_template.XY(i32) {
             const ns_window = global.windows[@backingInt(window_id)] orelse
                 @panic("getClientSize called before the window's .created callback");
             const view = ns_window.contentView();
@@ -184,7 +184,7 @@ pub fn window(window_id: zin.WindowId) type {
         pub fn startTimerNanos(id: window_id.getConfig().TimerId(), nanos: u64) void {
             const view = global.windows[@backingInt(window_id)].?.contentView();
             const seconds = @as(f64, @floatFromInt(nanos)) / std.time.ns_per_s;
-            const id_int = zin.intFromTimerId(u32, window_id.getConfig().TimerId(), id);
+            const id_int = zin_template.intFromTimerId(u32, window_id.getConfig().TimerId(), id);
             const timer = getClass("NSTimer").msgSend(objc.Object, "scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:", .{
                 seconds,
                 view,
@@ -207,9 +207,9 @@ pub const WindowClass = struct {};
 pub const CreateWindowOptions = struct {};
 
 fn createWindow(
-    opt: *const zin.CreateWindowOptions,
+    opt: *const zin_template.CreateWindowOptions,
     view: AnyZinView,
-) zin.CreateWindowError!NSWindow {
+) zin_template.CreateWindowError!NSWindow {
     const ns_window = NSWindow.alloc();
     errdefer ns_window.release();
 
@@ -460,15 +460,15 @@ pub const VirtualKey = enum(u16) {
 };
 pub const ScanCode = void;
 
-pub fn Draw(window_id: zin.WindowId) type {
+pub fn Draw(window_id: zin_template.WindowId) type {
     return struct {
         const Self = @This();
         ctx: *c.CGContext,
-        client_size: zin.XY(i32),
+        client_size: zin_template.XY(i32),
         window: NSWindow,
-        text_id_check: *zin.TextIdCheck(window_id.getConfig().TextId),
+        text_id_check: *zin_template.TextIdCheck(window_id.getConfig().TextId),
 
-        pub fn getDpiScale(self: *const Self) zin.XY(f32) {
+        pub fn getDpiScale(self: *const Self) zin_template.XY(f32) {
             const scale: f32 = @floatCast(self.window.obj.msgSend(f64, "backingScaleFactor", .{}));
             return .{ .x = scale, .y = scale };
         }
@@ -493,7 +493,7 @@ pub fn Draw(window_id: zin.WindowId) type {
             // c.CGContextFillRect(self.ctx, self.client_rect);
         }
 
-        pub fn rect(self: *const Self, r: zin.Rect, rgb: zin.Rgb8) void {
+        pub fn rect(self: *const Self, r: zin_template.Rect, rgb: zin_template.Rgb8) void {
             c.CGContextSetRGBFillColor(
                 self.ctx,
                 fFrom8(rgb.r),
@@ -504,7 +504,7 @@ pub fn Draw(window_id: zin.WindowId) type {
             c.CGContextFillRect(self.ctx, cgRectFromZin(r, self.client_size.y));
         }
 
-        pub fn text(self: *const Self, id: window_id.getConfig().TextId, t: []const u8, x: i32, y: i32, rgb: zin.Rgb8) void {
+        pub fn text(self: *const Self, id: window_id.getConfig().TextId, t: []const u8, x: i32, y: i32, rgb: zin_template.Rgb8) void {
             self.text_id_check.onText(id);
             c.CGContextSetRGBFillColor(
                 self.ctx,
@@ -522,7 +522,7 @@ pub fn Draw(window_id: zin.WindowId) type {
     };
 }
 
-fn cgRectFromZin(r: zin.Rect, client_height: i32) c.CGRect {
+fn cgRectFromZin(r: zin_template.Rect, client_height: i32) c.CGRect {
     return .{
         .origin = .{ .x = @floatFromInt(r.left), .y = @floatFromInt(client_height - r.bottom) },
         .size = .{ .width = @floatFromInt(r.right - r.left), .height = @floatFromInt(r.bottom - r.top) },
@@ -555,11 +555,11 @@ const AnyZinView = struct {
         self.obj.msgSend(void, "setNeedsDisplay:", .{needs});
     }
 
-    pub fn getClientSize(self: AnyZinView) zin.XY(i32) {
+    pub fn getClientSize(self: AnyZinView) zin_template.XY(i32) {
         const bounds = self.obj.msgSend(c.CGRect, "bounds", .{});
         std.debug.assert(bounds.origin.x == 0);
         std.debug.assert(bounds.origin.y == 0);
-        const size: zin.XY(i32) = .{
+        const size: zin_template.XY(i32) = .{
             .x = @intFromFloat(bounds.size.width),
             .y = @intFromFloat(bounds.size.height),
         };
@@ -571,8 +571,8 @@ const AnyZinView = struct {
     }
 };
 fn ZinView(
-    window_id: zin.WindowId,
-    classdef: zin.WindowClassDefinition(window_id),
+    window_id: zin_template.WindowId,
+    classdef: zin_template.WindowClassDefinition(window_id),
 ) type {
     return struct {
         obj: objc.Object,
@@ -747,7 +747,7 @@ fn ZinView(
             const timer_id = (NSNumber{ .obj = user_info }).unsignedLongValue();
             // Invalidate the timer after it's fired to avoid memory leaks
             // _ = timer_obj.msgSend(void, "invalidate", .{});
-            classdef.callback(.{ .timer = zin.timerIdFromInt(window_id.getConfig().TimerId(), timer_id) });
+            classdef.callback(.{ .timer = zin_template.timerIdFromInt(window_id.getConfig().TimerId(), timer_id) });
         }
 
         fn drawRect(object_id: objc.c.id, _: objc.c.SEL, rect: NSRect) callconv(.c) void {
@@ -759,7 +759,7 @@ fn ZinView(
             // defer gc.restoreGraphicsState();
 
             const ctx = gc.CGContext();
-            var text_id_check: zin.TextIdCheck(window_id.getConfig().TextId) = .{};
+            var text_id_check: zin_template.TextIdCheck(window_id.getConfig().TextId) = .{};
             classdef.callback(.{
                 .draw = .{
                     .ctx = ctx,
@@ -791,7 +791,7 @@ fn ZinView(
             return true; // Return true to accept resigning
         }
 
-        fn getEventLoc(self: Self, event: objc.Object, client_height: i32) zin.XY(i32) {
+        fn getEventLoc(self: Self, event: objc.Object, client_height: i32) zin_template.XY(i32) {
             const window_point = event.msgSend(NSPoint, "locationInWindow", .{});
             const view_point = self.obj.msgSend(NSPoint, "convertPoint:fromView:", .{
                 window_point,
@@ -836,9 +836,9 @@ fn ZinView(
             });
         }
 
-        fn getMouseButtonsDown(event: objc.Object, button_event: ?zin.MouseButtonState) zin.MouseButtonsDown {
+        fn getMouseButtonsDown(event: objc.Object, button_event: ?zin_template.MouseButtonState) zin_template.MouseButtonsDown {
             const pressed_mask = event.msgSend(c_ulong, "pressedMouseButtons", .{});
-            var down: zin.MouseButtonsDown = .{
+            var down: zin_template.MouseButtonsDown = .{
                 .left = (pressed_mask & 1) != 0,
                 .right = (pressed_mask & 2) != 0,
                 .middle = (pressed_mask & 4) != 0,
@@ -854,7 +854,7 @@ fn ZinView(
             return down;
         }
 
-        fn mouseEvent(self: Self, event: objc.Object, kind: zin.Mouse.Kind) void {
+        fn mouseEvent(self: Self, event: objc.Object, kind: zin_template.Mouse.Kind) void {
             const client_size = self.any().getClientSize();
             const location = self.getEventLoc(event, client_size.y);
             classdef.callback(.{ .mouse = .{
@@ -949,13 +949,13 @@ fn ZinView(
 
             log.debug("keyDown: keyCode={}, repeat={}, modifiers=0x{x}", .{ key_code, is_repeat, @as(c_ulong, @bitCast(modifier_flags)) });
 
-            const key_event: zin.Key = .{
+            const key_event: zin_template.Key = .{
                 .kind = if (is_repeat) .down_repeat else .down,
                 .vk = @fromBackingInt(@intCast(key_code)),
                 .scan_code = {},
                 .win32_extended = {},
                 .x11_mask = {},
-                .macos_mods = switch (zin.platform_kind) {
+                .macos_mods = switch (zin_template.platform_kind) {
                     .macos => modifier_flags,
                     else => {},
                 },
@@ -971,13 +971,13 @@ fn ZinView(
             const key_code = event.msgSend(u16, "keyCode", .{});
             const modifier_flags: NSEventModifierFlags = @bitCast(event.msgSend(c_ulong, "modifierFlags", .{}));
 
-            const key_event: zin.Key = .{
+            const key_event: zin_template.Key = .{
                 .kind = .up,
                 .vk = @fromBackingInt(@intCast(key_code)),
                 .scan_code = {},
                 .win32_extended = {},
                 .x11_mask = {},
-                .macos_mods = switch (zin.platform_kind) {
+                .macos_mods = switch (zin_template.platform_kind) {
                     .macos => modifier_flags,
                     else => {},
                 },
@@ -1011,13 +1011,13 @@ fn ZinView(
                 else => return, // Not a modifier we track
             }
 
-            const key_event: zin.Key = .{
+            const key_event: zin_template.Key = .{
                 .kind = if (is_down) .down else .up,
                 .vk = vk,
                 .scan_code = {},
                 .win32_extended = {},
                 .x11_mask = {},
-                .macos_mods = switch (zin.platform_kind) {
+                .macos_mods = switch (zin_template.platform_kind) {
                     .macos => modifier_flags,
                     else => {},
                 },

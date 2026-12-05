@@ -1,11 +1,11 @@
 const builtin = @import("builtin");
 const std = @import("std");
-const zin = @import("zin.zig");
+const zin_template = @import("zin_template.zig");
 pub const win32 = @import("win32").everything;
 const windowmsg = @import("windowmsg.zig");
 
 threadlocal var thread_is_panicing = false;
-pub fn panic(panic_opt: zin.PanicOptions) type {
+pub fn panic(panic_opt: zin_template.PanicOptions) type {
     return std.debug.FullPanic(struct {
         pub fn panic(
             msg: []const u8,
@@ -28,7 +28,7 @@ pub fn panic(panic_opt: zin.PanicOptions) type {
     }.panic);
 }
 
-pub fn processInit(opt: zin.ProcessInitOptions) zin.ProcessInitError!void {
+pub fn processInit(opt: zin_template.ProcessInitOptions) zin_template.ProcessInitError!void {
     _ = opt;
     global.process_init_check.onProcessInit();
 
@@ -57,7 +57,7 @@ pub const ThreadInitError = union(enum) {
     }
 };
 
-pub fn threadInit(id: zin.ThreadId) ?ThreadInitError {
+pub fn threadInit(id: zin_template.ThreadId) ?ThreadInitError {
     global.process_init_check.enforce();
     const check = &global.thread_init_checks[@backingInt(id)];
     check.onThreadInit(id);
@@ -77,7 +77,7 @@ pub fn threadInit(id: zin.ThreadId) ?ThreadInitError {
     }
     return null;
 }
-pub fn threadDeinit(id: zin.ThreadId) void {
+pub fn threadDeinit(id: zin_template.ThreadId) void {
     enforceThread(id);
     switch (id) {
         inline else => |comptime_id| if (comptime d2d_layout.factory_index[@backingInt(comptime_id)]) |index| {
@@ -89,7 +89,7 @@ pub fn threadDeinit(id: zin.ThreadId) void {
 }
 /// Panics with runtime safety unless called on the thread that called
 /// threadInit with `id`.
-pub fn enforceThread(id: zin.ThreadId) void {
+pub fn enforceThread(id: zin_template.ThreadId) void {
     global.thread_init_checks[@backingInt(id)].enforce(id);
 }
 
@@ -116,9 +116,9 @@ pub const WindowClass = struct {
     }
 };
 fn registerWindowClass(
-    comptime window_id: zin.WindowId,
-    comptime def: zin.WindowClassDefinition(window_id),
-    runtime_config: zin.WindowClassRuntimeConfig,
+    comptime window_id: zin_template.WindowId,
+    comptime def: zin_template.WindowClassDefinition(window_id),
+    runtime_config: zin_template.WindowClassRuntimeConfig,
 ) WindowClass {
     var c: win32.WNDCLASSEXW = .{
         .cbSize = @sizeOf(win32.WNDCLASSEXW),
@@ -156,7 +156,7 @@ const Window = enum(usize) {
             win32.GetLastError(),
         );
     }
-    pub fn getClientSize(self: Window) zin.XY(i32) {
+    pub fn getClientSize(self: Window) zin_template.XY(i32) {
         const size = win32.getClientSize(self.asHwnd());
         return .{ .x = size.cx, .y = size.cy };
     }
@@ -194,15 +194,15 @@ pub fn calcTitleLen(title: []const u8) usize {
     );
 }
 
-const thread_count = @typeInfo(zin.ThreadId).@"enum".field_names.len;
-const window_count = @typeInfo(zin.WindowId).@"enum".field_names.len;
+const thread_count = @typeInfo(zin_template.ThreadId).@"enum".field_names.len;
+const window_count = @typeInfo(zin_template.WindowId).@"enum".field_names.len;
 const global = struct {
-    var process_init_check: zin.ProcessInitCheck = .{};
+    var process_init_check: zin_template.ProcessInitCheck = .{};
     var classes: [window_count]?WindowClass = @splat(null);
     var windows: [window_count]?Window = @splat(null);
     /// the app can't create a window it destroyed again
     var windows_destroyed: [window_count]bool = @splat(false);
-    var thread_init_checks: [thread_count]zin.ThreadInitCheck = @splat(.{});
+    var thread_init_checks: [thread_count]zin_template.ThreadInitCheck = @splat(.{});
     /// The Direct2D factory of each thread that has a direct2d window, set
     /// between that thread's threadInit and threadDeinit.
     var d2d_factories: [d2d_layout.factory_count]*win32.ID2D1Factory = undefined;
@@ -211,7 +211,7 @@ const global = struct {
 };
 
 /// What a direct2d window keeps between paints.
-fn D2dWindow(window_id: zin.WindowId) type {
+fn D2dWindow(window_id: zin_template.WindowId) type {
     return struct {
         /// Set by every paint before its draw callback, so never null during
         /// one. Null before the first paint, after a device loss and after
@@ -281,7 +281,7 @@ const D2dWindows = blk: {
     @setEvalBranchQuota(100 * window_count);
     var types: [window_count]type = undefined;
     var attrs: [window_count]std.lang.Type.Struct.FieldAttributes = undefined;
-    for (&types, &attrs, std.meta.tags(zin.WindowId)) |*T, *attr, window_id| switch (window_id.getConfig().win32.render) {
+    for (&types, &attrs, std.meta.tags(zin_template.WindowId)) |*T, *attr, window_id| switch (window_id.getConfig().win32.render) {
         .gdi => {
             T.* = void;
             attr.* = .{ .default_value_ptr = &{} };
@@ -291,10 +291,10 @@ const D2dWindows = blk: {
             attr.* = .{ .default_value_ptr = &(D2dWindow(window_id){}) };
         },
     };
-    break :blk @Struct(.auto, null, std.meta.fieldNames(zin.WindowId), &types, &attrs);
+    break :blk @Struct(.auto, null, std.meta.fieldNames(zin_template.WindowId), &types, &attrs);
 };
 
-fn d2dWindow(comptime window_id: zin.WindowId) *D2dWindow(window_id) {
+fn d2dWindow(comptime window_id: zin_template.WindowId) *D2dWindow(window_id) {
     if (window_id.getConfig().win32.render != .direct2d) @compileError(
         "window '" ++ @tagName(window_id) ++ "' doesn't use direct2d",
     );
@@ -347,7 +347,7 @@ const d2d_layout: D2dLayout = blk: {
         .factory_index = @splat(null),
     };
     var thread_has_d2d: [thread_count]bool = @splat(false);
-    for (std.enums.values(zin.WindowId)) |window_id| {
+    for (std.enums.values(zin_template.WindowId)) |window_id| {
         const config = window_id.getConfig();
         switch (config.win32.render) {
             .gdi => {},
@@ -365,7 +365,7 @@ const d2d_layout: D2dLayout = blk: {
 /// The factory of the render target of every direct2d window on thread `id`.
 /// Geometries and stroke styles drawn on those targets must come from it. It is
 /// single threaded, so it and everything made from it stay on that thread.
-pub fn d2dFactory(comptime id: zin.ThreadId) *win32.ID2D1Factory {
+pub fn d2dFactory(comptime id: zin_template.ThreadId) *win32.ID2D1Factory {
     const index = comptime d2d_layout.factory_index[@backingInt(id)] orelse @compileError(
         "thread '" ++ @tagName(id) ++ "' has no Direct2D factory because none of its windows use direct2d",
     );
@@ -388,7 +388,7 @@ pub fn dwriteFactory() *win32.IDWriteFactory {
     return factory;
 }
 
-pub fn window(comptime window_id: zin.WindowId) type {
+pub fn window(comptime window_id: zin_template.WindowId) type {
     return struct {
         const Self = @This();
 
@@ -397,8 +397,8 @@ pub fn window(comptime window_id: zin.WindowId) type {
         }
 
         pub fn registerClass(
-            comptime def: zin.WindowClassDefinition(window_id),
-            config: zin.WindowClassRuntimeConfig,
+            comptime def: zin_template.WindowClassDefinition(window_id),
+            config: zin_template.WindowClassRuntimeConfig,
         ) void {
             std.debug.assert(global.classes[@backingInt(window_id)] == null);
             global.classes[@backingInt(window_id)] = registerWindowClass(window_id, def, config);
@@ -406,12 +406,12 @@ pub fn window(comptime window_id: zin.WindowId) type {
         pub fn unregisterClass() void {
             global.classes[@backingInt(window_id)].?.unregister();
         }
-        pub fn create(opt: zin.CreateWindowOptions) zin.CreateWindowError!void {
+        pub fn create(opt: zin_template.CreateWindowOptions) zin_template.CreateWindowError!void {
             if (global.windows_destroyed[@backingInt(window_id)])
                 @panic("create called on a window the app destroyed, hide windows to show them again");
             std.debug.assert(global.windows[@backingInt(window_id)] == null);
             const hwnd = try createWindow(
-                global.classes[@backingInt(window_id)] orelse zin.debugPanicOrUnreachable(
+                global.classes[@backingInt(window_id)] orelse zin_template.debugPanicOrUnreachable(
                     "registerClass was not called for window '{s}'",
                     .{@tagName(window_id)},
                 ),
@@ -422,7 +422,7 @@ pub fn window(comptime window_id: zin.WindowId) type {
         pub fn destroy() void {
             global.windows[@backingInt(window_id)].?.destroy();
         }
-        pub fn getClientSize() zin.XY(i32) {
+        pub fn getClientSize() zin_template.XY(i32) {
             const w = global.windows[@backingInt(window_id)] orelse
                 @panic("getClientSize called before the window's .created callback or after it was destroyed");
             return w.getClientSize();
@@ -441,13 +441,13 @@ pub fn window(comptime window_id: zin.WindowId) type {
         }
         pub fn startTimerMillis(id: window_id.getConfig().TimerId(), millis: u32) void {
             global.windows[@backingInt(window_id)].?.startTimerMillis(
-                zin.intFromTimerId(usize, window_id.getConfig().TimerId(), id),
+                zin_template.intFromTimerId(usize, window_id.getConfig().TimerId(), id),
                 millis,
             );
         }
         pub fn startTimerNanos(id: window_id.getConfig().TimerId(), nanos: u64) void {
             global.windows[@backingInt(window_id)].?.startTimerNanos(
-                zin.intFromTimerId(usize, window_id.getConfig().TimerId(), id),
+                zin_template.intFromTimerId(usize, window_id.getConfig().TimerId(), id),
                 nanos,
             );
         }
@@ -455,11 +455,11 @@ pub fn window(comptime window_id: zin.WindowId) type {
 }
 
 fn windowSizeFromClient(
-    client_size: zin.XY(i32),
+    client_size: zin_template.XY(i32),
     style: win32.WINDOW_STYLE,
     style_ex: win32.WINDOW_EX_STYLE,
     dpi: u32,
-) zin.XY(i32) {
+) zin_template.XY(i32) {
     var rect: win32.RECT = .{
         .left = 0,
         .top = 0,
@@ -475,7 +475,7 @@ fn windowSizeFromClient(
 
 pub const CreateWindowOptions = struct {};
 
-fn createWindow(class: WindowClass, opt: *const zin.CreateWindowOptions) zin.CreateWindowError!win32.HWND {
+fn createWindow(class: WindowClass, opt: *const zin_template.CreateWindowOptions) zin_template.CreateWindowError!win32.HWND {
     var title_buf: [max_window_title + 1]u16 = undefined;
 
     {
@@ -499,7 +499,7 @@ fn createWindow(class: WindowClass, opt: *const zin.CreateWindowOptions) zin.Cre
         .BORDER = 1,
     };
 
-    const create_size: zin.XY(i32) = blk: {
+    const create_size: zin_template.XY(i32) = blk: {
         break :blk switch (opt.size) {
             .default => .{ .x = win32.CW_USEDEFAULT, .y = win32.CW_USEDEFAULT },
             .client_pixels => |s| s,
@@ -508,7 +508,7 @@ fn createWindow(class: WindowClass, opt: *const zin.CreateWindowOptions) zin.Cre
             .window_points => |s| s, // we'll adjust the size below (after we know the REAL DPI)
         };
     };
-    const create_pos: zin.XY(i32) = if (opt.pos) |pos|
+    const create_pos: zin_template.XY(i32) = if (opt.pos) |pos|
         .{ .x = pos.x, .y = pos.y }
     else
         .{ .x = win32.CW_USEDEFAULT, .y = win32.CW_USEDEFAULT };
@@ -532,22 +532,22 @@ fn createWindow(class: WindowClass, opt: *const zin.CreateWindowOptions) zin.Cre
     errdefer win32.destroyWindow(hwnd);
 
     const dpi = win32.dpiFromHwnd(hwnd);
-    const maybe_window_size: ?zin.XY(i32) = blk: switch (opt.size) {
+    const maybe_window_size: ?zin_template.XY(i32) = blk: switch (opt.size) {
         .default => break :blk null,
         .client_pixels => |client_size| break :blk windowSizeFromClient(client_size, style, style_ex, dpi),
         .client_points => |client_size| {
             const dpi_scale: f32 = @as(f32, @floatFromInt(dpi)) / 96.0;
             break :blk windowSizeFromClient(.{
-                .x = zin.scale(i32, client_size.x, dpi_scale),
-                .y = zin.scale(i32, client_size.y, dpi_scale),
+                .x = zin_template.scale(i32, client_size.x, dpi_scale),
+                .y = zin_template.scale(i32, client_size.y, dpi_scale),
             }, style, style_ex, dpi);
         },
         .window_pixels => |window_size| break :blk window_size,
         .window_points => |window_size| {
             const dpi_scale: f32 = @as(f32, @floatFromInt(dpi)) / 96.0;
             break :blk .{
-                .x = zin.scale(i32, window_size.x, dpi_scale),
-                .y = zin.scale(i32, window_size.y, dpi_scale),
+                .x = zin_template.scale(i32, window_size.x, dpi_scale),
+                .y = zin_template.scale(i32, window_size.y, dpi_scale),
             };
         },
     };
@@ -755,7 +755,7 @@ const KeyFlags = packed struct(u32) {
     previous: bool,
     transition: bool,
 };
-fn keyFromWin32(direction: enum { up, down }, wparam: win32.WPARAM, lparam: win32.LPARAM) zin.Key {
+fn keyFromWin32(direction: enum { up, down }, wparam: win32.WPARAM, lparam: win32.LPARAM) zin_template.Key {
     const key_flags: KeyFlags = @bitCast(@as(u32, @intCast(0xffffffff & lparam)));
     return .{
         .kind = switch (direction) {
@@ -788,7 +788,7 @@ fn getTime() u32 {
     return win32.GetTickCount() - t;
 }
 
-fn mouseDownFromWparam(wparam: win32.WPARAM) zin.MouseButtonsDown {
+fn mouseDownFromWparam(wparam: win32.WPARAM) zin_template.MouseButtonsDown {
     const mk: win32.MODIFIERKEYS_FLAGS = @bitCast(@as(u32, @truncate(wparam)));
     return .{
         .left = mk.LBUTTON != 0,
@@ -799,8 +799,8 @@ fn mouseDownFromWparam(wparam: win32.WPARAM) zin.MouseButtonsDown {
 
 const WndProc = fn (win32.HWND, u32, win32.WPARAM, win32.LPARAM) callconv(.winapi) win32.LRESULT;
 pub fn makeWndProc(
-    window_id: zin.WindowId,
-    class: zin.WindowClassDefinition(window_id),
+    window_id: zin_template.WindowId,
+    class: zin_template.WindowClassDefinition(window_id),
 ) WndProc {
     return (struct {
         pub fn wndProc(
@@ -898,7 +898,7 @@ pub fn makeWndProc(
                             class.callback(.{ .timer = {} });
                         },
                         .type => |TimerId| class.callback(.{
-                            .timer = zin.timerIdFromInt(TimerId, wparam),
+                            .timer = zin_template.timerIdFromInt(TimerId, wparam),
                         }),
                     }
                     return 0;
@@ -1049,13 +1049,13 @@ pub fn makeWndProc(
 }
 
 fn paint(
-    comptime window_id: zin.WindowId,
-    class: zin.WindowClassDefinition(window_id),
+    comptime window_id: zin_template.WindowId,
+    class: zin_template.WindowClassDefinition(window_id),
     hwnd: win32.HWND,
 ) void {
     const paintdc, const ps = win32.beginPaint(hwnd);
     defer win32.endPaint(hwnd, &ps);
-    var text_id_check: zin.TextIdCheck(window_id.getConfig().TextId) = .{};
+    var text_id_check: zin_template.TextIdCheck(window_id.getConfig().TextId) = .{};
 
     switch (window_id.getConfig().win32.render) {
         .gdi => |gdi| if (gdi.use_backbuffer) {
@@ -1131,7 +1131,7 @@ fn paint(
     }
 }
 
-fn colorrefFromRgb8(rgb8: zin.Rgb8) win32.COLORREF {
+fn colorrefFromRgb8(rgb8: zin_template.Rgb8) win32.COLORREF {
     return .rgb(rgb8.r, rgb8.g, rgb8.b);
 }
 
@@ -1146,23 +1146,23 @@ pub const PolygonPoint = extern struct {
     }
 };
 
-pub fn Draw(window_id: zin.WindowId) type {
+pub fn Draw(window_id: zin_template.WindowId) type {
     return switch (window_id.getConfig().win32.render) {
         .gdi => GdiDraw(window_id),
         .direct2d => D2dDraw(window_id),
     };
 }
 
-fn GdiDraw(window_id: zin.WindowId) type {
+fn GdiDraw(window_id: zin_template.WindowId) type {
     return struct {
         hwnd: win32.HWND,
         hdc: win32.HDC,
-        text_id_check: *zin.TextIdCheck(window_id.getConfig().TextId),
-        background: if (window_id.getConfig().dynamic_background) zin.Rgb8 else void,
+        text_id_check: *zin_template.TextIdCheck(window_id.getConfig().TextId),
+        background: if (window_id.getConfig().dynamic_background) zin_template.Rgb8 else void,
 
         const Self = @This();
 
-        pub fn getDpiScale(self: *const Self) zin.XY(f32) {
+        pub fn getDpiScale(self: *const Self) zin_template.XY(f32) {
             const scale: f32 = @as(f32, @floatFromInt(win32.dpiFromHwnd(self.hwnd))) / 96.0;
             return .{ .x = scale, .y = scale };
         }
@@ -1183,7 +1183,7 @@ fn GdiDraw(window_id: zin.WindowId) type {
             }, brush);
         }
 
-        pub fn rect(self: *const Self, r: zin.Rect, rgb: zin.Rgb8) void {
+        pub fn rect(self: *const Self, r: zin_template.Rect, rgb: zin_template.Rgb8) void {
             const brush = win32.createSolidBrush(colorrefFromRgb8(rgb));
             defer win32.deleteObject(brush);
             win32.fillRect(self.hdc, .{
@@ -1194,7 +1194,7 @@ fn GdiDraw(window_id: zin.WindowId) type {
             }, brush);
         }
 
-        pub fn text(self: *const Self, id: window_id.getConfig().TextId, t: []const u8, x: i32, y: i32, rgb: zin.Rgb8) void {
+        pub fn text(self: *const Self, id: window_id.getConfig().TextId, t: []const u8, x: i32, y: i32, rgb: zin_template.Rgb8) void {
             self.text_id_check.onText(id);
             if (win32.COLORREF.invalid == win32.SetTextColor(self.hdc, colorrefFromRgb8(rgb)))
                 win32.panicWin32("SetTextColor", win32.GetLastError());
@@ -1207,7 +1207,7 @@ fn GdiDraw(window_id: zin.WindowId) type {
             )) win32.panicWin32("TextOut", win32.GetLastError());
         }
 
-        pub fn polygon(self: *const Self, points: []const PolygonPoint, color: zin.Rgb8) void {
+        pub fn polygon(self: *const Self, points: []const PolygonPoint, color: zin_template.Rgb8) void {
             const brush = win32.createSolidBrush(colorrefFromRgb8(color));
             defer win32.deleteObject(brush);
             const old_brush = win32.SelectObject(self.hdc, brush);
@@ -1224,7 +1224,7 @@ fn d2dPoint(p: PolygonPoint) win32.D2D_POINT_2F {
     return .{ .x = @floatFromInt(p.point.x), .y = @floatFromInt(p.point.y) };
 }
 
-fn d2dColor(rgb: zin.Rgb8) win32.D2D_COLOR_F {
+fn d2dColor(rgb: zin_template.Rgb8) win32.D2D_COLOR_F {
     return .{
         .r = @as(f32, @floatFromInt(rgb.r)) / 255.0,
         .g = @as(f32, @floatFromInt(rgb.g)) / 255.0,
@@ -1233,22 +1233,22 @@ fn d2dColor(rgb: zin.Rgb8) win32.D2D_COLOR_F {
     };
 }
 
-fn D2dDraw(window_id: zin.WindowId) type {
+fn D2dDraw(window_id: zin_template.WindowId) type {
     return struct {
         hwnd: win32.HWND,
         dpi: u32,
-        text_id_check: *zin.TextIdCheck(window_id.getConfig().TextId),
+        text_id_check: *zin_template.TextIdCheck(window_id.getConfig().TextId),
         d2d_window: *D2dWindow(window_id),
         /// The window's render target between BeginDraw and EndDraw, for the
         /// app's own Direct2D calls. Its units are pixels.
         d2d: *win32.ID2D1RenderTarget,
         /// The size of `d2d`.
-        client_size: zin.XY(i32),
-        background: if (window_id.getConfig().dynamic_background) zin.Rgb8 else void,
+        client_size: zin_template.XY(i32),
+        background: if (window_id.getConfig().dynamic_background) zin_template.Rgb8 else void,
 
         const Self = @This();
 
-        pub fn getDpiScale(self: *const Self) zin.XY(f32) {
+        pub fn getDpiScale(self: *const Self) zin_template.XY(f32) {
             const scale: f32 = @as(f32, @floatFromInt(self.dpi)) / 96.0;
             return .{ .x = scale, .y = scale };
         }
@@ -1263,7 +1263,7 @@ fn D2dDraw(window_id: zin.WindowId) type {
 
         /// The window's one solid color brush, set to `rgb`. The next call
         /// changes its color.
-        pub fn solidBrush(self: *const Self, rgb: zin.Rgb8) *win32.ID2D1Brush {
+        pub fn solidBrush(self: *const Self, rgb: zin_template.Rgb8) *win32.ID2D1Brush {
             const objects = &self.d2d_window.objects.?;
             const brush = objects.solid_brush orelse blk: {
                 var brush: *win32.ID2D1SolidColorBrush = undefined;
@@ -1276,7 +1276,7 @@ fn D2dDraw(window_id: zin.WindowId) type {
             return &brush.ID2D1Brush;
         }
 
-        pub fn rect(self: *const Self, r: zin.Rect, rgb: zin.Rgb8) void {
+        pub fn rect(self: *const Self, r: zin_template.Rect, rgb: zin_template.Rgb8) void {
             self.d2d.FillRectangle(&.{
                 .left = @floatFromInt(r.left),
                 .top = @floatFromInt(r.top),
@@ -1310,7 +1310,7 @@ fn D2dDraw(window_id: zin.WindowId) type {
 
         /// The window keeps the layout of text `id`, so drawing the same text
         /// again at the same DPI doesn't lay it out again.
-        pub fn text(self: *const Self, id: window_id.getConfig().TextId, t: []const u8, x: i32, y: i32, rgb: zin.Rgb8) void {
+        pub fn text(self: *const Self, id: window_id.getConfig().TextId, t: []const u8, x: i32, y: i32, rgb: zin_template.Rgb8) void {
             self.text_id_check.onText(id);
             const stored = &self.d2d_window.stored_texts[@backingInt(id)];
             const hash = std.hash.Wyhash.hash(0, t);
@@ -1341,7 +1341,7 @@ fn D2dDraw(window_id: zin.WindowId) type {
             self.d2d.DrawTextLayout(.{ .x = @floatFromInt(x), .y = @floatFromInt(y) }, layout, self.solidBrush(rgb), .{});
         }
 
-        pub fn polygon(self: *const Self, points: []const PolygonPoint, color: zin.Rgb8) void {
+        pub fn polygon(self: *const Self, points: []const PolygonPoint, color: zin_template.Rgb8) void {
             if (points.len < 3) std.debug.panic("a polygon needs 3 points, got {d}", .{points.len});
             var geometry: *win32.ID2D1PathGeometry = undefined;
             {
