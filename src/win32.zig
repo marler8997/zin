@@ -207,73 +207,109 @@ const global = struct {
     /// between that thread's threadInit and threadDeinit.
     var d2d_factories: [d2d_layout.factory_count]*win32.ID2D1Factory = undefined;
     var dwrite_factory: std.atomic.Value(?*win32.IDWriteFactory) = .init(null);
-    /// The stored texts of every direct2d window, one window after another.
-    var d2d_stored_texts: [d2d_layout.text_count]D2dStoredText = @splat(.{});
-    /// Each direct2d window's Direct2D objects, null until its first paint.
-    var d2d_objects: [d2d_layout.window_count]?D2dObjects = @splat(null);
+    var d2d_windows: D2dWindows = .{};
+};
 
-    fn updateD2dTarget(
-        comptime window_id: zin.WindowId,
-        hwnd: win32.HWND,
-        size: win32.SIZE,
-    ) *win32.ID2D1HwndRenderTarget {
-        if (global.d2d_objects[comptime d2dWindowIndex(window_id)]) |objects| {
-            const hr = objects.target.Resize(&d2dSize(size));
-            if (!hr.failed) return objects.target;
-            if (hr != win32.D2DERR_RECREATE_TARGET) std.debug.panic(
-                "ID2D1HwndRenderTarget.Resize to {d}x{d} failed, hresult={f}",
+/// What a direct2d window keeps between paints.
+fn D2dWindow(window_id: zin.WindowId) type {
+    return struct {
+        /// Set by every paint before its draw callback, so never null during
+        /// one. Null before the first paint, after a device loss and after
+        /// WM_DESTROY.
+        objects: ?D2dObjects = null,
+        /// Indexed by the window's `TextId`.
+        stored_texts: [@typeInfo(window_id.getConfig().TextId).@"enum".field_names.len]D2dStoredText = @splat(.{}),
+
+        const Self = @This();
+
+        /// The window's render target at `size`, made from `factory` if the
+        /// window has none or lost it.
+        fn updateTarget(
+            self: *Self,
+            factory: *win32.ID2D1Factory,
+            hwnd: win32.HWND,
+            size: win32.SIZE,
+        ) *win32.ID2D1HwndRenderTarget {
+            if (self.objects) |objects| {
+                const hr = objects.target.Resize(&d2dSize(size));
+                if (!hr.failed) return objects.target;
+                if (hr != win32.D2DERR_RECREATE_TARGET) std.debug.panic(
+                    "ID2D1HwndRenderTarget.Resize to {d}x{d} failed, hresult={f}",
+                    .{ size.cx, size.cy, hr },
+                );
+                self.releaseObjects();
+            }
+            var target: *win32.ID2D1HwndRenderTarget = undefined;
+            const hr = factory.CreateHwndRenderTarget(
+                &.{
+                    .type = .DEFAULT,
+                    .pixelFormat = .{ .format = .UNKNOWN, .alphaMode = .UNKNOWN },
+                    .dpiX = 0,
+                    .dpiY = 0,
+                    .usage = .{},
+                    .minLevel = .DEFAULT,
+                },
+                &.{ .hwnd = hwnd, .pixelSize = d2dSize(size), .presentOptions = .{} },
+                &target,
+            );
+            if (hr.failed) std.debug.panic(
+                "CreateHwndRenderTarget at {d}x{d} failed, hresult={f}",
                 .{ size.cx, size.cy, hr },
             );
-            global.releaseD2dObjects(window_id);
+            {
+                var device_context: *win32.ID2D1DeviceContext = undefined;
+                const query_hr = target.IUnknown.QueryInterface(win32.IID_ID2D1DeviceContext, @ptrCast(&device_context));
+                if (query_hr.failed) win32.panicHresult("QueryInterface for ID2D1DeviceContext", query_hr);
+                defer _ = device_context.IUnknown.Release();
+                device_context.SetUnitMode(.PIXELS);
+            }
+            self.objects = .{ .target = target, .factory = factory };
+            return target;
         }
-        var target: *win32.ID2D1HwndRenderTarget = undefined;
-        const hr = d2dFactory(window_id.getConfig().thread).CreateHwndRenderTarget(
-            &.{
-                .type = .DEFAULT,
-                .pixelFormat = .{ .format = .UNKNOWN, .alphaMode = .UNKNOWN },
-                .dpiX = 0,
-                .dpiY = 0,
-                .usage = .{},
-                .minLevel = .DEFAULT,
-            },
-            &.{ .hwnd = hwnd, .pixelSize = d2dSize(size), .presentOptions = .{} },
-            &target,
-        );
-        if (hr.failed) std.debug.panic(
-            "CreateHwndRenderTarget at {d}x{d} failed, hresult={f}",
-            .{ size.cx, size.cy, hr },
-        );
-        {
-            var device_context: *win32.ID2D1DeviceContext = undefined;
-            const query_hr = target.IUnknown.QueryInterface(win32.IID_ID2D1DeviceContext, @ptrCast(&device_context));
-            if (query_hr.failed) win32.panicHresult("QueryInterface for ID2D1DeviceContext", query_hr);
-            defer _ = device_context.IUnknown.Release();
-            device_context.SetUnitMode(.PIXELS);
+
+        fn releaseObjects(self: *Self) void {
+            const objects = &(self.objects orelse return);
+            if (objects.solid_brush) |brush| _ = brush.IUnknown.Release();
+            _ = objects.target.IUnknown.Release();
+            self.objects = null;
         }
-        global.d2d_objects[comptime d2dWindowIndex(window_id)] = .{ .target = target };
-        return target;
-    }
+    };
+}
 
-    /// A direct2d window's stored texts, indexed by its `TextId`.
-    fn d2dStoredTexts(comptime window_id: zin.WindowId) []D2dStoredText {
-        const count = @typeInfo(window_id.getConfig().TextId).@"enum".field_names.len;
-        return global.d2d_stored_texts[comptime d2d_layout.text_start[@backingInt(window_id)]..][0..count];
-    }
-
-    fn releaseD2dObjects(comptime window_id: zin.WindowId) void {
-        const objects = global.d2d_objects[comptime d2dWindowIndex(window_id)] orelse return;
-        global.d2d_objects[comptime d2dWindowIndex(window_id)] = null;
-        if (objects.brush) |brush| _ = brush.IUnknown.Release();
-        _ = objects.target.IUnknown.Release();
-    }
+/// Each window's `D2dWindow`, void for a gdi window.
+const D2dWindows = blk: {
+    @setEvalBranchQuota(100 * window_count);
+    var types: [window_count]type = undefined;
+    var attrs: [window_count]std.lang.Type.Struct.FieldAttributes = undefined;
+    for (&types, &attrs, std.meta.tags(zin.WindowId)) |*T, *attr, window_id| switch (window_id.getConfig().win32.render) {
+        .gdi => {
+            T.* = void;
+            attr.* = .{ .default_value_ptr = &{} };
+        },
+        .direct2d => {
+            T.* = D2dWindow(window_id);
+            attr.* = .{ .default_value_ptr = &(D2dWindow(window_id){}) };
+        },
+    };
+    break :blk @Struct(.auto, null, std.meta.fieldNames(zin.WindowId), &types, &attrs);
 };
+
+fn d2dWindow(comptime window_id: zin.WindowId) *D2dWindow(window_id) {
+    if (window_id.getConfig().win32.render != .direct2d) @compileError(
+        "window '" ++ @tagName(window_id) ++ "' doesn't use direct2d",
+    );
+    return &@field(global.d2d_windows, @tagName(window_id));
+}
 
 /// A window's render target and what was created from it, which a device loss
 /// replaces together.
 const D2dObjects = struct {
     target: *win32.ID2D1HwndRenderTarget,
+    /// The factory that made `target`. Geometries drawn on the target must
+    /// come from this factory.
+    factory: *win32.ID2D1Factory,
     /// Created by the first `D2dDraw.solidBrush`.
-    brush: ?*win32.ID2D1SolidColorBrush = null,
+    solid_brush: ?*win32.ID2D1SolidColorBrush = null,
 };
 
 /// What a direct2d window keeps of one of its `TextId` texts between draws.
@@ -296,15 +332,9 @@ fn d2dSize(size: win32.SIZE) win32.D2D_SIZE_U {
     return .{ .width = @intCast(size.cx), .height = @intCast(size.cy) };
 }
 
-/// Where each direct2d window and thread keeps its Direct2D state in the
-/// arrays of `global`, worked out in one pass over the windows.
+/// Where each thread with a direct2d window keeps its Direct2D factory in
+/// `global.d2d_factories`.
 const D2dLayout = struct {
-    window_count: usize,
-    /// A window's index in `global.d2d_objects`, null if it doesn't use direct2d.
-    window_index: [window_count]?usize,
-    text_count: usize,
-    /// Where a window's texts start in `global.d2d_stored_texts`.
-    text_start: [window_count]usize,
     factory_count: usize,
     /// A thread's index in `global.d2d_factories`, null if none of its
     /// windows use direct2d.
@@ -313,25 +343,15 @@ const D2dLayout = struct {
 const d2d_layout: D2dLayout = blk: {
     @setEvalBranchQuota(1000 + 20 * (window_count + thread_count));
     var layout: D2dLayout = .{
-        .window_count = 0,
-        .window_index = @splat(null),
-        .text_count = 0,
-        .text_start = @splat(0),
         .factory_count = 0,
         .factory_index = @splat(null),
     };
     var thread_has_d2d: [thread_count]bool = @splat(false);
     for (std.enums.values(zin.WindowId)) |window_id| {
         const config = window_id.getConfig();
-        layout.text_start[@backingInt(window_id)] = layout.text_count;
         switch (config.win32.render) {
             .gdi => {},
-            .direct2d => {
-                layout.window_index[@backingInt(window_id)] = layout.window_count;
-                layout.window_count += 1;
-                layout.text_count += @typeInfo(config.TextId).@"enum".field_names.len;
-                thread_has_d2d[@backingInt(config.thread)] = true;
-            },
+            .direct2d => thread_has_d2d[@backingInt(config.thread)] = true,
         }
     }
     for (thread_has_d2d, &layout.factory_index) |has_d2d, *index| {
@@ -341,12 +361,6 @@ const d2d_layout: D2dLayout = blk: {
     }
     break :blk layout;
 };
-
-fn d2dWindowIndex(comptime window_id: zin.WindowId) usize {
-    return d2d_layout.window_index[@backingInt(window_id)] orelse @compileError(
-        "window '" ++ @tagName(window_id) ++ "' doesn't use direct2d",
-    );
-}
 
 /// The factory of the render target of every direct2d window on thread `id`.
 /// Geometries and stroke styles drawn on those targets must come from it. It is
@@ -821,8 +835,9 @@ pub fn makeWndProc(
                     switch (window_id.getConfig().win32.render) {
                         .gdi => {},
                         .direct2d => {
-                            global.releaseD2dObjects(window_id);
-                            for (global.d2dStoredTexts(window_id)) |*stored| stored.release();
+                            const d2d_window = d2dWindow(window_id);
+                            d2d_window.releaseObjects();
+                            for (&d2d_window.stored_texts) |*stored| stored.release();
                         },
                     }
                     std.debug.assert(windowFromHwnd(hwnd) == global.windows[@backingInt(window_id)]);
@@ -1091,12 +1106,14 @@ fn paint(
         },
         .direct2d => {
             const size = win32.getClientSize(hwnd);
-            const target = global.updateD2dTarget(window_id, hwnd, size);
+            const d2d_window = d2dWindow(window_id);
+            const target = d2d_window.updateTarget(d2dFactory(window_id.getConfig().thread), hwnd, size);
             target.ID2D1RenderTarget.BeginDraw();
             class.callback(.{ .draw = .{
                 .hwnd = hwnd,
                 .dpi = win32.dpiFromHwnd(hwnd),
                 .text_id_check = &text_id_check,
+                .d2d_window = d2d_window,
                 .d2d = &target.ID2D1RenderTarget,
                 .client_size = .{ .x = size.cx, .y = size.cy },
                 .background = if (comptime window_id.getConfig().dynamic_background) window_id.getConfig().background else {},
@@ -1105,7 +1122,7 @@ fn paint(
             if (hr.failed) {
                 @branchHint(.unlikely);
                 if (hr == win32.D2DERR_RECREATE_TARGET) {
-                    global.releaseD2dObjects(window_id);
+                    d2d_window.releaseObjects();
                     // the next paint makes a new target
                     win32.invalidateHwnd(hwnd);
                 } else win32.panicHresult("ID2D1RenderTarget.EndDraw", hr);
@@ -1221,6 +1238,7 @@ fn D2dDraw(window_id: zin.WindowId) type {
         hwnd: win32.HWND,
         dpi: u32,
         text_id_check: *zin.TextIdCheck(window_id.getConfig().TextId),
+        d2d_window: *D2dWindow(window_id),
         /// The window's render target between BeginDraw and EndDraw, for the
         /// app's own Direct2D calls. Its units are pixels.
         d2d: *win32.ID2D1RenderTarget,
@@ -1246,12 +1264,12 @@ fn D2dDraw(window_id: zin.WindowId) type {
         /// The window's one solid color brush, set to `rgb`. The next call
         /// changes its color.
         pub fn solidBrush(self: *const Self, rgb: zin.Rgb8) *win32.ID2D1Brush {
-            const objects = &global.d2d_objects[comptime d2dWindowIndex(window_id)].?;
-            const brush = objects.brush orelse blk: {
+            const objects = &self.d2d_window.objects.?;
+            const brush = objects.solid_brush orelse blk: {
                 var brush: *win32.ID2D1SolidColorBrush = undefined;
                 const hr = self.d2d.CreateSolidColorBrush(&d2dColor(rgb), null, &brush);
                 if (hr.failed) win32.panicHresult("CreateSolidColorBrush", hr);
-                objects.brush = brush;
+                objects.solid_brush = brush;
                 break :blk brush;
             };
             brush.SetColor(&d2dColor(rgb));
@@ -1294,7 +1312,7 @@ fn D2dDraw(window_id: zin.WindowId) type {
         /// again at the same DPI doesn't lay it out again.
         pub fn text(self: *const Self, id: window_id.getConfig().TextId, t: []const u8, x: i32, y: i32, rgb: zin.Rgb8) void {
             self.text_id_check.onText(id);
-            const stored = &global.d2dStoredTexts(window_id)[@backingInt(id)];
+            const stored = &self.d2d_window.stored_texts[@backingInt(id)];
             const hash = std.hash.Wyhash.hash(0, t);
             const layout = blk: {
                 if (stored.layout) |layout| {
@@ -1327,7 +1345,7 @@ fn D2dDraw(window_id: zin.WindowId) type {
             if (points.len < 3) std.debug.panic("a polygon needs 3 points, got {d}", .{points.len});
             var geometry: *win32.ID2D1PathGeometry = undefined;
             {
-                const hr = d2dFactory(window_id.getConfig().thread).CreatePathGeometry(&geometry);
+                const hr = self.d2d_window.objects.?.factory.CreatePathGeometry(&geometry);
                 if (hr.failed) win32.panicHresult("CreatePathGeometry", hr);
             }
             defer _ = geometry.IUnknown.Release();
