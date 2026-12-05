@@ -14,8 +14,6 @@ pub fn configure(comptime options: ConfigureOptions) type {
             .macos => @import("macos_template.zig").configure(options),
         };
         pub const X11VisualType = common.X11VisualType;
-        pub const Config = zin_template.Config;
-        pub const config = common.config;
         pub const L = zin_template.L;
         pub const panic = platform.panic;
         pub const Connection = if (common.platform_kind == .x11) platform.Connection else struct {
@@ -36,19 +34,21 @@ pub fn configure(comptime options: ConfigureOptions) type {
             }
         };
         pub const x11Disconnect = if (common.platform_kind == .x11) platform.disconnect else disconnectNoOp;
-        fn disconnectNoOp(thread: common.ThreadId) void {
+        fn disconnectNoOp(thread: options.ThreadId) void {
             platform.enforceThread(thread);
         }
         pub const UnicodeKeyboardState = zin_template.UnicodeKeyboardState;
         pub const Key = common.Key;
         pub const XY = common.XY;
         pub const MouseButtonsDown = common.MouseButtonsDown;
-        pub const WindowConfigData = common.WindowConfigData;
+        pub const WindowConfigData = common.WindowConfigData(options.ThreadId);
         pub const timerIdFromInt = common.timerIdFromInt;
         pub const DestroyedReason = common.DestroyedReason;
-        pub const Callback = common.Callback;
+        pub const Callback = platform.Callback;
         pub const MaybeWin32Icon = common.MaybeWin32Icon;
-        pub const WindowClassDefinition = common.WindowClassDefinition;
+        pub fn WindowClassDefinition(window_id: options.WindowId) type {
+            return common.WindowClassDefinition(platform.Callback(window_id));
+        }
         pub const HWND = common.HWND;
         pub const WPARAM = common.WPARAM;
         pub const LPARAM = common.LPARAM;
@@ -56,7 +56,6 @@ pub fn configure(comptime options: ConfigureOptions) type {
         pub const CreateWindowOptions = common.CreateWindowOptions;
         pub const mainLoop = platform.mainLoop;
         pub const quitMainLoop = platform.quitMainLoop;
-        pub const text = zin_template.text;
         pub const scale = common.scale;
         pub const PolygonPoint = platform.PolygonPoint;
         pub const fmtEnum = zin_template.fmtEnum;
@@ -69,7 +68,7 @@ pub fn configure(comptime options: ConfigureOptions) type {
         /// connection. The connection writes through `write_buffer` and reads
         /// through `read_buffer` until x11Disconnect, so both must outlive it.
         pub fn x11Connect(
-            thread: common.ThreadId,
+            thread: options.ThreadId,
             io: std.Io,
             environ: std.process.Environ,
             write_buffer: []u8,
@@ -93,7 +92,6 @@ pub fn configure(comptime options: ConfigureOptions) type {
     };
 }
 
-const Config = @import("Config.zig");
 const L = std.unicode.utf8ToUtf16LeStringLiteral;
 
 const UnicodeKeyboardState = struct {

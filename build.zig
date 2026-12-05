@@ -68,6 +68,20 @@ pub fn build(b: *std.Build) void {
     addExample(b, target, optimize, zin_template_mod, x11, examples, "hello");
 
     const test_step = b.step("test", "Run all tests");
+    {
+        const test_multi_config = b.step("test-multi-config", "Run the test that configures zin twice");
+        const t = b.addTest(.{
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("test/multi_config.zig"),
+                .target = target,
+                .optimize = optimize,
+                .imports = &.{.{ .name = "zin_template", .module = zin_template_mod }},
+            }),
+        });
+        if (target.result.ofmt == .coff) t.win32_manifest = b.path("res/win32dpiaware.manifest");
+        test_multi_config.dependOn(&b.addRunArtifact(t).step);
+        test_step.dependOn(test_multi_config);
+    }
     if (x11) {
         const test_x11 = b.step("test-x11", "Run the X11 tests against a fake X server");
         const exe = b.addExecutable(.{

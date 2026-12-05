@@ -9,15 +9,13 @@
 const builtin = @import("builtin");
 const std = @import("std");
 const zin = @import("zin_template").configure(.{
+    .ThreadId = enum { main },
+    .WindowId = WindowId,
     .x11_on_unhandled_reply = onUnhandledReply,
 });
 const x11 = zin.platform.x11;
 const win32 = zin.platform.win32;
 
-pub const zin_config: zin.Config = .{
-    .ThreadId = enum { main },
-    .WindowId = WindowId,
-};
 var unhandled_reply: enum { ignore, quit } = .ignore;
 fn onUnhandledReply(flexible: u8, sequence: u16, word_count: u32) error{ ReadFailed, EndOfStream, Protocol }!void {
     _ = flexible;
@@ -661,17 +659,14 @@ fn pad4(n: usize) usize {
 // --------------------------------------------------------------------------------
 // stepping zin
 // --------------------------------------------------------------------------------
-fn conn() *zin.Connection {
-    return &zin.platform.global.conn.?;
-}
 fn clientFlush() void {
-    conn().sink.writer.flush() catch @panic("zin flush failed");
+    zin.platform.x11Connection().sink.writer.flush() catch @panic("zin flush failed");
 }
 /// zin handles the next `count` messages from the server.
 fn clientHandle(count: usize) void {
     for (0..count) |_| {
-        const kind = conn().source.readKind() catch |err| std.debug.panic("readKind failed with {t}", .{err});
-        zin.platform.x11HandleMessage(&conn().source, kind) catch |err| std.debug.panic("x11HandleMessage failed with {t}", .{err});
+        const kind = zin.platform.x11Connection().source.readKind() catch |err| std.debug.panic("readKind failed with {t}", .{err});
+        zin.platform.x11HandleMessage(&zin.platform.x11Connection().source, kind) catch |err| std.debug.panic("x11HandleMessage failed with {t}", .{err});
     }
 }
 fn clientUpdate() void {
@@ -720,7 +715,7 @@ fn connectReady(server: *FakeServer, opt: struct { dpi: u32 = 96 }) void {
     const requests = server.expectSetupRequests();
     server.replySetup(&requests, .{ .resources = .{ .dpi = opt.dpi } });
     clientHandle(5);
-    std.debug.assert(conn().state == .ready);
+    std.debug.assert(zin.platform.x11Connection().state == .ready);
 }
 fn disconnect(server: *FakeServer) void {
     zin.x11Disconnect(.main);
@@ -749,10 +744,10 @@ fn createAndExpect(server: *FakeServer, window_id: WindowId) Request {
 
 /// Sends requests the server ignores until zin's last request is `target`.
 fn padTo(server: *FakeServer, target: u16) void {
-    while (conn().sink.sequence != target) {
+    while (zin.platform.x11Connection().sink.sequence != target) {
         var chunk: usize = 0;
-        while (chunk < 200 and conn().sink.sequence != target) : (chunk += 1) {
-            conn().sink.MapWindow(@fromBackingInt(root_window)) catch unreachable;
+        while (chunk < 200 and zin.platform.x11Connection().sink.sequence != target) : (chunk += 1) {
+            zin.platform.x11Connection().sink.MapWindow(@fromBackingInt(root_window)) catch unreachable;
         }
         clientFlush();
         server.skipRequests(chunk);
@@ -861,7 +856,7 @@ fn testServerDestroysWindow() void {
     clientHandle(2);
     callback_log.expect(&.{.{ .destroyed = .{ .a, .external } }});
     // the window's timers go with it
-    expectEq(bool, zin.platform.global.windowCustomState(.a).timers[0] == null, true);
+    expectEq(bool, zin.platform.windowCustomState(.a).timers[0] == null, true);
     // zin frees the resources it created with each window
     clientFlush();
     const frees = server.expectRequests(&.{ Opcode.FreeGC, Opcode.FreeGC });
@@ -947,11 +942,11 @@ fn testResizeAfterWriteError() void {
     clientUpdate();
     _ = server.expectRequests(&.{ present_opcode, Opcode.CreatePixmap, Opcode.CreatePixmap, present_opcode });
 
-    conn().status = .write_failed;
+    zin.platform.x11Connection().status = .write_failed;
     server.configureNotify(create.sequence, a, 50, 50);
-    const kind = conn().source.readKind() catch |err| std.debug.panic("readKind failed with {t}", .{err});
-    expectError(error.WriteFailed, zin.platform.x11HandleMessage(&conn().source, kind));
-    conn().status = .running;
+    const kind = zin.platform.x11Connection().source.readKind() catch |err| std.debug.panic("readKind failed with {t}", .{err});
+    expectError(error.WriteFailed, zin.platform.x11HandleMessage(&zin.platform.x11Connection().source, kind));
+    zin.platform.x11Connection().status = .running;
     zin.window(.a).destroy();
     disconnect(&server);
 }
@@ -987,9 +982,9 @@ fn testHide() void {
     connect(&server);
     const setup_requests = server.expectSetupRequests();
     // a write failure reaches create before zin can send anything
-    conn().status = .write_failed;
+    zin.platform.x11Connection().status = .write_failed;
     expectError(error.WriteFailed, zin.window(.a).create(default_create));
-    conn().status = .running;
+    zin.platform.x11Connection().status = .running;
     zin.window(.a).create(default_create) catch unreachable;
     zin.window(.a).show();
     zin.window(.a).hide();
@@ -1056,7 +1051,7 @@ fn widthWithResources(resources: Resources) u16 {
     const setup_requests = server.expectSetupRequests();
     server.replySetup(&setup_requests, .{ .resources = resources });
     clientHandle(5);
-    std.debug.assert(conn().state == .ready);
+    std.debug.assert(zin.platform.x11Connection().state == .ready);
     // zin read all of the reply
     server.keyPress(setup_requests[5].sequence, root_window);
     clientHandle(1);
@@ -1104,8 +1099,8 @@ fn testResourceDatabase() void {
         const setup_requests = server.expectSetupRequests();
         server.replySetup(&setup_requests, .{ .resources = .{ .database = "Xft.dpi:\t144\n" }, .resources_overstated = 40 });
         clientHandle(4);
-        const kind = conn().source.readKind() catch |err| std.debug.panic("readKind failed with {t}", .{err});
-        expectError(error.Protocol, zin.platform.x11HandleMessage(&conn().source, kind));
+        const kind = zin.platform.x11Connection().source.readKind() catch |err| std.debug.panic("readKind failed with {t}", .{err});
+        expectError(error.Protocol, zin.platform.x11HandleMessage(&zin.platform.x11Connection().source, kind));
         zin.x11Disconnect(.main);
         server.close();
     }
@@ -1202,11 +1197,11 @@ fn testKeymapChange() void {
     expectEq(u32, @backingInt(last_key_a.?.vk), 0x1008ff1b);
 
     // a change after a write failed
-    conn().status = .write_failed;
+    zin.platform.x11Connection().status = .write_failed;
     server.mappingNotify(get.sequence, .keyboard);
-    const write_failed_kind = conn().source.readKind() catch |err| std.debug.panic("readKind failed with {t}", .{err});
-    expectError(error.WriteFailed, zin.platform.x11HandleMessage(&conn().source, write_failed_kind));
-    conn().status = .running;
+    const write_failed_kind = zin.platform.x11Connection().source.readKind() catch |err| std.debug.panic("readKind failed with {t}", .{err});
+    expectError(error.WriteFailed, zin.platform.x11HandleMessage(&zin.platform.x11Connection().source, write_failed_kind));
+    zin.platform.x11Connection().status = .running;
 
     // a failed GetKeyboardMapping
     server.mappingNotify(get.sequence, .keyboard);
@@ -1214,13 +1209,13 @@ fn testKeymapChange() void {
     clientFlush();
     const failed = server.expectRequests(&.{Opcode.GetKeyboardMapping})[0];
     server.xerror(2, failed.sequence, 0, Opcode.GetKeyboardMapping); // BadValue
-    const kind = conn().source.readKind() catch |err| std.debug.panic("readKind failed with {t}", .{err});
-    expectError(error.X11GetKeymapFailed, zin.platform.x11HandleMessage(&conn().source, kind));
+    const kind = zin.platform.x11Connection().source.readKind() catch |err| std.debug.panic("readKind failed with {t}", .{err});
+    expectError(error.X11GetKeymapFailed, zin.platform.x11HandleMessage(&zin.platform.x11Connection().source, kind));
 
     // a request value zin doesn't know
     server.mappingNotify(failed.sequence, @fromBackingInt(@intCast(3)));
-    const kind2 = conn().source.readKind() catch |err| std.debug.panic("readKind failed with {t}", .{err});
-    expectError(error.X11UnexpectedMessage, zin.platform.x11HandleMessage(&conn().source, kind2));
+    const kind2 = zin.platform.x11Connection().source.readKind() catch |err| std.debug.panic("readKind failed with {t}", .{err});
+    expectError(error.X11UnexpectedMessage, zin.platform.x11HandleMessage(&zin.platform.x11Connection().source, kind2));
     zin.window(.a).destroy();
     disconnect(&server);
 }
@@ -1251,13 +1246,13 @@ fn testDpiChange() void {
     // without Xft.dpi, back to 96
     changeResources(&server, .{ .database = "Xcursor.size:\t24\n" }, .{});
     callback_log.expect(&.{.{ .dpi_change = .a }});
-    expectEq(f32, conn().state.ready.dpi_scale.val, 1);
+    expectEq(f32, zin.platform.x11Connection().state.ready.dpi_scale.val, 1);
     changeResources(&server, .{ .dpi = 192 }, .{});
     callback_log.expect(&.{.{ .dpi_change = .a }});
     // without RESOURCE_MANAGER too
     changeResources(&server, .none, .{});
     callback_log.expect(&.{.{ .dpi_change = .a }});
-    expectEq(f32, conn().state.ready.dpi_scale.val, 1);
+    expectEq(f32, zin.platform.x11Connection().state.ready.dpi_scale.val, 1);
     changeResources(&server, .{ .dpi = 192 }, .{});
     callback_log.expect(&.{.{ .dpi_change = .a }});
 
@@ -1269,7 +1264,7 @@ fn testDpiChange() void {
     changeResources(&server, .{ .database = "" }, .{ .format = 32 });
     callback_log.expect(&.{});
     expectEq(usize, error_log_count, errors + 2);
-    expectEq(f32, conn().state.ready.dpi_scale.val, 2);
+    expectEq(f32, zin.platform.x11Connection().state.ready.dpi_scale.val, 2);
 
     // a failed GetProperty
     server.propertyNotifyResourceManager(server.sequence);
@@ -1277,8 +1272,8 @@ fn testDpiChange() void {
     clientFlush();
     const failed = server.expectRequests(&.{Opcode.GetProperty})[0];
     server.xerror(2, failed.sequence, 0, Opcode.GetProperty); // BadValue
-    const kind = conn().source.readKind() catch |err| std.debug.panic("readKind failed with {t}", .{err});
-    expectError(error.X11GetDpiFailed, zin.platform.x11HandleMessage(&conn().source, kind));
+    const kind = zin.platform.x11Connection().source.readKind() catch |err| std.debug.panic("readKind failed with {t}", .{err});
+    expectError(error.X11GetDpiFailed, zin.platform.x11HandleMessage(&zin.platform.x11Connection().source, kind));
     zin.window(.a).destroy();
     zin.window(.b).destroy();
     disconnect(&server);
@@ -1398,12 +1393,12 @@ fn testNoWritesAfterQuitOrWriteFailure() void {
     clientHandle(1);
     on_draw_a = struct {
         fn f(d: DrawA) void {
-            const before = conn().sink.sequence;
-            conn().status = .write_failed;
+            const before = zin.platform.x11Connection().sink.sequence;
+            zin.platform.x11Connection().status = .write_failed;
             d.clear();
             d.rect(.{ .left = 0, .top = 0, .right = 1, .bottom = 1 }, .{ .r = 0, .g = 0, .b = 0 });
-            expectEq(u16, conn().sink.sequence, before);
-            conn().status = .quit_requested;
+            expectEq(u16, zin.platform.x11Connection().sink.sequence, before);
+            zin.platform.x11Connection().status = .quit_requested;
         }
     }.f;
     clientUpdate();
@@ -1412,14 +1407,14 @@ fn testNoWritesAfterQuitOrWriteFailure() void {
     server.expectNoRequests();
 
     // a damaged window isn't drawn after a write failure, mainLoop returns it
-    conn().status = .write_failed;
+    zin.platform.x11Connection().status = .write_failed;
     callback_log.clear();
     zin.window(.a).invalidate();
     if (zin.platform.x11UpdateWindows()) |_| @panic("x11UpdateWindows succeeded") else |err| expectEq(anyerror, err, error.WriteFailed);
     callback_log.expect(&.{});
-    conn().status = .quit_requested;
+    zin.platform.x11Connection().status = .quit_requested;
 
-    const before = conn().sink.sequence;
+    const before = zin.platform.x11Connection().sink.sequence;
     zin.window(.a).show();
     zin.window(.a).hide();
     zin.window(.a).foreground();
@@ -1434,14 +1429,14 @@ fn testNoWritesAfterQuitOrWriteFailure() void {
     clientHandle(1);
     expectEq(usize, clientUpdateCount(), 0);
     callback_log.expect(&.{});
-    conn().status = .write_failed;
+    zin.platform.x11Connection().status = .write_failed;
     expectError(error.WriteFailed, zin.window(.b).create(default_create));
-    conn().status = .quit_requested;
+    zin.platform.x11Connection().status = .quit_requested;
     zin.window(.b).create(default_create) catch unreachable;
     zin.window(.b).destroy();
     zin.window(.a).destroy();
-    expectEq(u16, conn().sink.sequence, before);
-    conn().status = .running;
+    expectEq(u16, zin.platform.x11Connection().sink.sequence, before);
+    zin.platform.x11Connection().status = .running;
     disconnect(&server);
 }
 
@@ -1451,7 +1446,7 @@ fn testTimerEnumValues() void {
     connectReady(&server, .{});
     _ = createAndExpect(&server, .b);
     zin.window(.b).startTimerMillis(.late, 1000);
-    const timers = &zin.platform.global.windowCustomState(.b).timers;
+    const timers = &zin.platform.windowCustomState(.b).timers;
     expectEq(bool, timers[0] == null, true);
     expectEq(bool, timers[1] != null, true);
     expectEq(TimerB, zin.timerIdFromInt(TimerB, 1), .late);
@@ -1540,8 +1535,8 @@ fn testUnselectedEventsAreIgnored() void {
 
     // a code the core protocol doesn't define
     server.event(40, create.sequence, &.{});
-    const kind = conn().source.readKind() catch |err| std.debug.panic("readKind failed with {t}", .{err});
-    expectError(error.X11UnexpectedMessage, zin.platform.x11HandleMessage(&conn().source, kind));
+    const kind = zin.platform.x11Connection().source.readKind() catch |err| std.debug.panic("readKind failed with {t}", .{err});
+    expectError(error.X11UnexpectedMessage, zin.platform.x11HandleMessage(&zin.platform.x11Connection().source, kind));
     zin.window(.a).destroy();
     disconnect(&server);
 }
@@ -1689,7 +1684,7 @@ fn testConnectionClosed() void {
     {
         var server: FakeServer = undefined;
         connectReady(&server, .{});
-        conn().status = .write_failed;
+        zin.platform.x11Connection().status = .write_failed;
         zin.quitMainLoop();
         zin.mainLoop() catch |err| std.debug.panic("mainLoop failed with {t}", .{err});
         disconnect(&server);
@@ -1768,7 +1763,7 @@ fn testChangesDuringSetup() void {
     server.replyDpi(requests[5].sequence, 96);
     server.replyKeymap(get.sequence, 'b', 1);
     clientHandle(2);
-    std.debug.assert(conn().state == .ready);
+    std.debug.assert(zin.platform.x11Connection().state == .ready);
     const create = createAndExpect(&server, .a);
     last_key_a = null;
     server.keyPress(create.sequence, windowXid(.a));
@@ -1829,7 +1824,7 @@ fn testRawAccessFinishesSetup() void {
     zin.window(.a).create(default_create) catch unreachable;
     server.replySetup(&setup_requests, .{});
     const sink = zin.platform.x11Sink() catch |err| std.debug.panic("x11Sink failed with {t}", .{err});
-    sink.MapWindow(conn().windowXid(.a)) catch unreachable;
+    sink.MapWindow(zin.platform.x11Connection().windowXid(@backingInt(WindowId.a))) catch unreachable;
     clientFlush();
     _ = server.expectRequests(&.{ Opcode.CreateWindow, Opcode.ChangeProperty, Opcode.CreateGC, Opcode.MapWindow });
     zin.window(.a).destroy();
@@ -1984,7 +1979,7 @@ fn runPanicCase(name: []const u8) void {
             clientFlush();
             _ = server.expectRequests(&.{ Opcode.FreeGC, Opcode.DestroyWindow });
             const sink = zin.platform.x11Sink() catch unreachable;
-            sink.MapWindow(conn().windowXid(.a)) catch unreachable;
+            sink.MapWindow(zin.platform.x11Connection().windowXid(@backingInt(WindowId.a))) catch unreachable;
             clientFlush();
             const map = server.expectRequests(&.{Opcode.MapWindow})[0];
             server.keyPress(map.sequence, windowXid(.a));

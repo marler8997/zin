@@ -2,16 +2,14 @@ const builtin = @import("builtin");
 const std = @import("std");
 const build_options = @import("build_options");
 const zin = @import("zin_template").configure(.{
+    .ThreadId = enum { main },
+    .WindowId = WindowId,
     // An optional callback if an x11 unhandled reply comes in.  Allows apps to
     // send their own X11 requests outside of what Zin supports.
     .x11_on_unhandled_reply = x11UnhandledReply,
 });
 const win32 = zin.platform.win32;
 
-pub const zin_config: zin.Config = .{
-    .ThreadId = enum { main },
-    .WindowId = WindowId,
-};
 const WindowId = enum {
     main,
     testWin32,

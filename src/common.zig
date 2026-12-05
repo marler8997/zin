@@ -2,8 +2,6 @@ const builtin = @import("builtin");
 const std = @import("std");
 const build_options = @import("build_options");
 
-const root = @import("root");
-
 const BoundedArray = @import("bounded_array.zig").BoundedArray;
 pub const Rgb8 = @import("Rgb8.zig");
 
@@ -41,15 +39,19 @@ pub const X11ConnectOptions = struct {
 };
 
 pub const ConfigureOptions = struct {
+    /// An enum with a tag for each thread that uses zin. A thread passes its
+    /// tag to threadInit, and calls that take a thread check that they run on
+    /// it.
+    ThreadId: type,
+    /// An enum with a tag for each window. It declares
+    /// `fn getConfig(self: WindowId) WindowConfigData` to configure each
+    /// window at comptime.
+    WindowId: type,
     /// Called for a reply to a request the app sent itself. It reads the
     /// reply through x11Source(), and its ReadFailed and EndOfStream must
     /// come from that.
     x11_on_unhandled_reply: ?*const X11UnhandledReplyFn = null,
 };
-
-pub const config = if (@hasDecl(root, "zin_config")) root.zin_config else .{};
-pub const ThreadId = config.ThreadId;
-pub const WindowId = config.WindowId;
 
 pub const PanicOptions = struct {
     title: [:0]const u8,
@@ -79,35 +81,39 @@ pub const ProcessInitCheck = struct {
 
 /// With runtime safety, remembers which OS thread called threadInit with a
 /// `ThreadId` so that later use from any other thread panics.
-pub const ThreadInitCheck = struct {
-    os_thread_id: if (std.debug.runtime_safety) ?std.Thread.Id else void = if (std.debug.runtime_safety) null else {},
+pub fn ThreadInitCheck(comptime ThreadId: type) type {
+    return struct {
+        const Self = @This();
 
-    pub fn onThreadInit(state: *ThreadInitCheck, id: ThreadId) void {
-        if (!std.debug.runtime_safety) return;
-        if (state.os_thread_id) |os_thread_id| std.debug.panic(
-            "threadInit(.{t}) was already called, on thread {d}",
-            .{ id, os_thread_id },
-        );
-        state.os_thread_id = std.Thread.getCurrentId();
-    }
-    pub fn onThreadDeinit(state: *ThreadInitCheck, id: ThreadId) void {
-        if (!std.debug.runtime_safety) return;
-        state.enforce(id);
-        state.os_thread_id = null;
-    }
-    pub fn enforce(state: *const ThreadInitCheck, id: ThreadId) void {
-        if (!std.debug.runtime_safety) return;
-        const current = std.Thread.getCurrentId();
-        const os_thread_id = state.os_thread_id orelse std.debug.panic(
-            "thread {d} is using zin thread .{t} before threadInit(.{t})",
-            .{ current, id, id },
-        );
-        if (current != os_thread_id) std.debug.panic(
-            "thread {d} is using zin thread .{t}, which belongs to thread {d}",
-            .{ current, id, os_thread_id },
-        );
-    }
-};
+        os_thread_id: if (std.debug.runtime_safety) ?std.Thread.Id else void = if (std.debug.runtime_safety) null else {},
+
+        pub fn onThreadInit(state: *Self, id: ThreadId) void {
+            if (!std.debug.runtime_safety) return;
+            if (state.os_thread_id) |os_thread_id| std.debug.panic(
+                "threadInit(.{t}) was already called, on thread {d}",
+                .{ id, os_thread_id },
+            );
+            state.os_thread_id = std.Thread.getCurrentId();
+        }
+        pub fn onThreadDeinit(state: *Self, id: ThreadId) void {
+            if (!std.debug.runtime_safety) return;
+            state.enforce(id);
+            state.os_thread_id = null;
+        }
+        pub fn enforce(state: *const Self, id: ThreadId) void {
+            if (!std.debug.runtime_safety) return;
+            const current = std.Thread.getCurrentId();
+            const os_thread_id = state.os_thread_id orelse std.debug.panic(
+                "thread {d} is using zin thread .{t} before threadInit(.{t})",
+                .{ current, id, id },
+            );
+            if (current != os_thread_id) std.debug.panic(
+                "thread {d} is using zin thread .{t}, which belongs to thread {d}",
+                .{ current, id, os_thread_id },
+            );
+        }
+    };
+}
 
 pub const VirtualKey = platform.VirtualKey;
 pub const ScanCode = platform.ScanCode;
@@ -308,41 +314,45 @@ fn makeTaggedUnion(fields: []const Field) type {
     return @Union(.auto, Tag, &names, &types, &@splat(.{}));
 }
 
-pub const WindowConfigData = struct {
-    /// The thread that creates the window and services its events.
-    thread: ThreadId,
-    /// The window gets `.created` once it exists, and `.window_size` when its
-    /// size changes. getClientSize can only be called after `.created`.
-    window_size_events: bool,
-    key_events: bool,
-    mouse_events: bool,
-    timers: union(enum) {
-        none,
-        one,
-        type: type,
-    },
-    dpi_events: bool,
-    /// The window gets `.destroyed` whenever it's destroyed, see DestroyedReason.
-    destroyed_events: bool,
-    /// An enum with a value for each text the window draws with `Draw.text`,
-    /// which keeps what it can of that text between draws.
-    TextId: type,
-    background: Rgb8,
-    dynamic_background: bool,
-    win32: win32.WindowConfig,
-    x11: x11.WindowConfig,
+pub fn WindowConfigData(comptime ThreadId: type) type {
+    return struct {
+        const Self = @This();
 
-    pub fn TimerId(self: WindowConfigData) type {
-        return switch (self.timers) {
-            .none => noreturn,
-            .one => void,
-            .type => |t| {
-                checkTimersType(t);
-                return t;
-            },
-        };
-    }
-};
+        /// The thread that creates the window and services its events.
+        thread: ThreadId,
+        /// The window gets `.created` once it exists, and `.window_size` when its
+        /// size changes. getClientSize can only be called after `.created`.
+        window_size_events: bool,
+        key_events: bool,
+        mouse_events: bool,
+        timers: union(enum) {
+            none,
+            one,
+            type: type,
+        },
+        dpi_events: bool,
+        /// The window gets `.destroyed` whenever it's destroyed, see DestroyedReason.
+        destroyed_events: bool,
+        /// An enum with a value for each text the window draws with `Draw.text`,
+        /// which keeps what it can of that text between draws.
+        TextId: type,
+        background: Rgb8,
+        dynamic_background: bool,
+        win32: win32.WindowConfig,
+        x11: x11.WindowConfig,
+
+        pub fn TimerId(self: Self) type {
+            return switch (self.timers) {
+                .none => noreturn,
+                .one => void,
+                .type => |t| {
+                    checkTimersType(t);
+                    return t;
+                },
+            };
+        }
+    };
+}
 
 fn checkTimersType(comptime T: type) void {
     switch (@typeInfo(T)) {
@@ -386,27 +396,27 @@ pub const DestroyedReason = enum {
     external,
 };
 
-pub fn Callback(window_id: WindowId) type {
+pub fn Callback(comptime ThreadId: type, config: WindowConfigData(ThreadId), Draw: type) type {
     return makeTaggedUnion(
         &([_]Field{
             .{ .name = "close", .type = void },
-            .{ .name = "draw", .type = Draw(window_id) },
-        } ++ (if (window_id.getConfig().window_size_events) [_]Field{
+            .{ .name = "draw", .type = Draw },
+        } ++ (if (config.window_size_events) [_]Field{
             .{ .name = "created", .type = void },
             .{ .name = "window_size", .type = XY(i32) },
-        } else [_]Field{}) ++ (if (window_id.getConfig().key_events) [_]Field{
+        } else [_]Field{}) ++ (if (config.key_events) [_]Field{
             .{ .name = "key", .type = Key },
-        } else [_]Field{}) ++ (if (window_id.getConfig().mouse_events) [_]Field{
+        } else [_]Field{}) ++ (if (config.mouse_events) [_]Field{
             .{ .name = "mouse", .type = Mouse },
-        } else [_]Field{}) ++ (switch (window_id.getConfig().timers) {
+        } else [_]Field{}) ++ (switch (config.timers) {
             .none => [_]Field{},
             .one => [_]Field{.{ .name = "timer", .type = void }},
             .type => |t| [_]Field{.{ .name = "timer", .type = t }},
-        }) ++ (if (window_id.getConfig().dpi_events) [_]Field{
+        }) ++ (if (config.dpi_events) [_]Field{
             .{ .name = "dpi_change", .type = void },
-        } else [_]Field{}) ++ (if (window_id.getConfig().destroyed_events) [_]Field{
+        } else [_]Field{}) ++ (if (config.destroyed_events) [_]Field{
             .{ .name = "destroyed", .type = DestroyedReason },
-        } else [_]Field{}) ++ (if (window_id.getConfig().win32.set_cursor_callback) [_]Field{
+        } else [_]Field{}) ++ (if (config.win32.set_cursor_callback) [_]Field{
             .{ .name = "win32_set_cursor", .type = struct { result_ref: *isize, wparam: usize, lparam: isize } },
         } else [_]Field{})),
     );
@@ -429,9 +439,9 @@ pub const MaybeWin32Icon = struct {
     }
 };
 
-pub fn WindowClassDefinition(window_id: WindowId) type {
+pub fn WindowClassDefinition(CallbackUnion: type) type {
     return struct {
-        callback: *const fn (Callback(window_id)) void,
+        callback: *const fn (CallbackUnion) void,
         win32_name: [*:0]const u16,
         macos_view: [*:0]const u8,
     };
@@ -494,8 +504,6 @@ pub const CreateWindowError = error{
     WriteFailed,
     OutOfIds,
 };
-
-pub const Draw = platform.Draw;
 
 /// With runtime safety, panics when one paint draws two texts with the same
 /// `TextId`. A window keeps one text per id between draws, so the second

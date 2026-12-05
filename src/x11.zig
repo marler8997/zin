@@ -47,12 +47,15 @@ const FixedWindowObject = enum {
     pixmap_1,
     present_event,
 };
-const fixed_ids_per_window: comptime_int = @typeInfo(FixedWindowObject).@"enum".field_names.len;
+pub const fixed_ids_per_window: comptime_int = @typeInfo(FixedWindowObject).@"enum".field_names.len;
 
 pub const Connection = struct {
     sink: x11.RequestSink,
+    /// What `sink` writes through. It holds the error of a failed write.
+    socket_writer: *std.Io.net.Stream.Writer,
     source: x11.Source,
     id_range: x11.IdRange,
+    window_count: u32,
     depth: x11.Depth,
     keycode_range: if (support_key_events) x11.KeycodeRange else void,
 
@@ -80,7 +83,7 @@ pub const Connection = struct {
         error_returned,
     } = .running,
 
-    fn isSetupReplyPending(conn: *const Connection, request: SetupRequest) bool {
+    pub fn isSetupReplyPending(conn: *const Connection, request: SetupRequest) bool {
         return switch (conn.state) {
             .setup => |*setup| {
                 var maybe_pending: ?SetupRequest = setup.next;
@@ -108,7 +111,7 @@ pub const Connection = struct {
         }
         std.debug.assert(conn.status == .running);
         conn.status = .write_failed;
-        log.err("write to X11 socket failed with {t}", .{global.i.socket_writer.err.?});
+        log.err("write to X11 socket failed with {t}", .{conn.socket_writer.err.?});
     }
     pub fn teeWriteError(conn: *Connection, e: error{WriteFailed}) error{WriteFailed} {
         conn.setWriteError(e);
@@ -120,36 +123,40 @@ pub const Connection = struct {
         return conn.depth.rgbFrom24(rgb24);
     }
 
-    fn windowFromX11Id(self: *const Connection, x11_window: x11.Window) ?common.WindowId {
+    pub fn windowFromX11Id(self: *const Connection, x11_window: x11.Window) ?u32 {
         const off = self.id_range.offset(@fromBackingInt(@intCast(@backingInt(x11_window)))) orelse return null;
-        if (off >= window_count * fixed_ids_per_window) return null;
+        if (off >= self.window_count * fixed_ids_per_window) return null;
         if (off % fixed_ids_per_window != @backingInt(FixedWindowObject.window)) return null;
-        return @fromBackingInt(@intCast(@divTrunc(off, fixed_ids_per_window)));
+        return @divTrunc(off, fixed_ids_per_window);
     }
-    fn windowFromResource(self: *const Connection, id: u32) ?common.WindowId {
+    pub fn windowFromResource(self: *const Connection, id: u32) ?u32 {
         const off = self.id_range.offset(@fromBackingInt(@intCast(id))) orelse return null;
-        if (off >= window_count * fixed_ids_per_window) return null;
-        return @fromBackingInt(@intCast(@divTrunc(off, fixed_ids_per_window)));
+        if (off >= self.window_count * fixed_ids_per_window) return null;
+        return @divTrunc(off, fixed_ids_per_window);
     }
 
-    pub fn windowXid(self: *const Connection, id: common.WindowId) x11.Window {
-        return self.id_range.addAssumeCapacity(@as(u29, @backingInt(id)) * fixed_ids_per_window + @backingInt(FixedWindowObject.window)).window();
+    pub fn windowXid(self: *const Connection, window_index: u32) x11.Window {
+        return self.id_range.addAssumeCapacity(@as(u29, @intCast(window_index)) * fixed_ids_per_window + @backingInt(FixedWindowObject.window)).window();
     }
-    pub fn windowGc(self: *const Connection, id: common.WindowId) x11.GraphicsContext {
-        return self.id_range.addAssumeCapacity(@as(u29, @backingInt(id)) * fixed_ids_per_window + @backingInt(FixedWindowObject.graphics_context)).graphicsContext();
+    pub fn gcFromWindow(self: *const Connection, id: x11.Window) x11.GraphicsContext {
+        const off = self.id_range.offset(@fromBackingInt(@intCast(@backingInt(id)))).?;
+        return self.id_range.addAssumeCapacity(off + 1).graphicsContext();
     }
-    pub fn windowPixmaps(self: *const Connection, id: common.WindowId) [2]x11.Pixmap {
+    pub fn windowGc(self: *const Connection, window_index: u32) x11.GraphicsContext {
+        return self.id_range.addAssumeCapacity(@as(u29, @intCast(window_index)) * fixed_ids_per_window + @backingInt(FixedWindowObject.graphics_context)).graphicsContext();
+    }
+    pub fn windowPixmaps(self: *const Connection, window_index: u32) [2]x11.Pixmap {
         return .{
-            self.id_range.addAssumeCapacity(@as(u29, @backingInt(id)) * fixed_ids_per_window + @backingInt(FixedWindowObject.pixmap_0)).pixmap(),
-            self.id_range.addAssumeCapacity(@as(u29, @backingInt(id)) * fixed_ids_per_window + @backingInt(FixedWindowObject.pixmap_1)).pixmap(),
+            self.id_range.addAssumeCapacity(@as(u29, @intCast(window_index)) * fixed_ids_per_window + @backingInt(FixedWindowObject.pixmap_0)).pixmap(),
+            self.id_range.addAssumeCapacity(@as(u29, @intCast(window_index)) * fixed_ids_per_window + @backingInt(FixedWindowObject.pixmap_1)).pixmap(),
         };
     }
-    pub fn windowPresentEventId(self: *const Connection, id: common.WindowId) u32 {
-        return @backingInt(self.id_range.addAssumeCapacity(@as(u29, @backingInt(id)) * fixed_ids_per_window + @backingInt(FixedWindowObject.present_event)));
+    pub fn windowPresentEventId(self: *const Connection, window_index: u32) u32 {
+        return @backingInt(self.id_range.addAssumeCapacity(@as(u29, @intCast(window_index)) * fixed_ids_per_window + @backingInt(FixedWindowObject.present_event)));
     }
 
     pub fn reserveId(self: *Connection) ?x11.Resource {
-        const resource = self.id_range.add(@intCast(window_count * fixed_ids_per_window + self.next_id_offset)) orelse return null;
+        const resource = self.id_range.add(@intCast(self.window_count * fixed_ids_per_window + self.next_id_offset)) orelse return null;
         self.next_id_offset += 1;
         return resource;
     }
@@ -167,20 +174,6 @@ pub const ThreadInitError = struct {
     }
 };
 
-pub fn threadInit(id: common.ThreadId) ?ThreadInitError {
-    global.process_init_check.enforce();
-    global.thread_init_checks[@backingInt(id)].onThreadInit(id);
-    return null;
-}
-pub fn threadDeinit(id: common.ThreadId) void {
-    global.thread_init_checks[@backingInt(id)].onThreadDeinit(id);
-}
-/// Panics with runtime safety unless called on the thread that called
-/// threadInit with `id`.
-pub fn enforceThread(id: common.ThreadId) void {
-    global.thread_init_checks[@backingInt(id)].enforce(id);
-}
-
 pub const ConnectError = union(enum) {
     connect_error: x11.ConnectError,
     bad_display,
@@ -190,14 +183,18 @@ pub const ConnectError = union(enum) {
     cant_authenticate,
     no_screen,
 
-    fn set(err: *ConnectError, value: ConnectError) error{X11Connect} {
+    pub fn set(err: *ConnectError, value: ConnectError) error{X11Connect} {
         err.* = value;
         return error.X11Connect;
     }
 
-    fn setRecv(err: *ConnectError, recv_err: error{ ReadFailed, EndOfStream }) error{X11Connect} {
+    pub fn setRecv(
+        err: *ConnectError,
+        recv_err: error{ ReadFailed, EndOfStream },
+        socket_reader: *const std.Io.net.Stream.Reader,
+    ) error{X11Connect} {
         return err.set(.{ .recv_error = switch (recv_err) {
-            error.ReadFailed => global.i.socket_reader.err.?,
+            error.ReadFailed => socket_reader.err.?,
             error.EndOfStream => error.EndOfStream,
         } });
     }
@@ -214,27 +211,25 @@ pub const ConnectError = union(enum) {
         }
     }
 };
+
+pub const ConnectionPinned = struct {
+    socket_writer: std.Io.net.Stream.Writer,
+    socket_reader: std.Io.net.Stream.Reader,
+    setup: x11.Setup,
+    screen: x11.ScreenHeader,
+};
+
 pub fn connect(
-    thread: common.ThreadId,
-    on_unhandled_reply: ?*const common.X11UnhandledReplyFn,
+    pinned: *ConnectionPinned,
+    window_count: u32,
     io: std.Io,
     environ: std.process.Environ,
     write_buffer: []u8,
     read_buffer: []u8,
     out_err: *ConnectError,
-    options: common.X11ConnectOptions,
-) error{X11Connect}!void {
-    enforceThread(thread);
-    std.debug.assert(global.conn == null);
-    errdefer {
-        std.debug.assert(global.conn == null);
-        global.i.on_unhandled_reply = undefined;
-        global.i.socket_writer = undefined;
-        global.i.screen = undefined;
-        global.i.setup = undefined;
-        global.i.socket_reader = undefined;
-    }
-    global.i.on_unhandled_reply = on_unhandled_reply;
+    connect_options: common.X11ConnectOptions,
+) error{X11Connect}!Connection {
+    errdefer pinned.* = undefined;
 
     var display_buf: [x11.max_display_len]u8 = undefined;
     const display = x11.getDisplay(.init(environ), &display_buf) catch |err| {
@@ -251,7 +246,7 @@ pub fn connect(
         return out_err.set(.bad_display);
     };
 
-    global.i.socket_reader, global.use_auth = blk: {
+    pinned.socket_reader, const used_auth = blk: {
         const address, const initial_stream = x11.connect(io, &host) catch |err| {
             return out_err.set(.{ .connect_error = err });
         };
@@ -266,26 +261,27 @@ pub fn connect(
             &address,
             initial_stream,
             read_buffer,
-            .{ .order = if (global.use_auth) .auth_first else .no_auth_first },
+            .{ .order = @atomicLoad(x11.Authenticator.Order, &global.auth_order, .monotonic) },
         ) catch |err| switch (err) {
             error.AuthRejected => return out_err.set(.cant_authenticate),
         };
     };
-    errdefer x11.disconnect(io, global.i.socket_reader.stream);
+    @atomicStore(x11.Authenticator.Order, &global.auth_order, if (used_auth) .auth_first else .no_auth_first, .monotonic);
+    errdefer x11.disconnect(io, pinned.socket_reader.stream);
 
-    global.i.setup = x11.readSetupSuccess(&global.i.socket_reader.interface) catch |err| switch (err) {
+    pinned.setup = x11.readSetupSuccess(&pinned.socket_reader.interface) catch |err| switch (err) {
         error.Protocol => return out_err.set(.{ .protocol_error = .setup }),
-        error.ReadFailed, error.EndOfStream => |e| return out_err.setRecv(e),
+        error.ReadFailed, error.EndOfStream => |e| return out_err.setRecv(e, &pinned.socket_reader),
     };
-    std.log.info("setup reply {f}", .{global.i.setup});
-    var source: x11.Source = .initFinishSetup(&global.i.socket_reader.interface, &global.i.setup);
+    std.log.info("setup reply {f}", .{pinned.setup});
+    var source: x11.Source = .initFinishSetup(&pinned.socket_reader.interface, &pinned.setup);
 
-    global.i.screen = screen_blk: {
+    pinned.screen = screen_blk: {
         var first_screen: ?x11.ScreenHeader = null;
-        var setup_reader: x11.SetupReader = .init(&global.i.setup);
+        var setup_reader: x11.SetupReader = .init(&pinned.setup);
         while (setup_reader.next(&source) catch |err| switch (err) {
             error.Protocol => return out_err.set(.{ .protocol_error = .setup_dynamic }),
-            error.ReadFailed, error.EndOfStream => |e| return out_err.setRecv(e),
+            error.ReadFailed, error.EndOfStream => |e| return out_err.setRecv(e, &pinned.socket_reader),
         }) |item| switch (item) {
             .vendor => |v| {
                 var used = false;
@@ -300,14 +296,14 @@ pub fn connect(
                 if (s.index == 0) first_screen = s.header;
             },
             .depth => |d| log.info("screen {} | depth {} | {}", .{ d.screen_index, d.index, d.header }),
-            .visual => |v| if (options.on_visual) |f| f(v.screen_index, v.depth, v.index, &v.visual),
+            .visual => |v| if (connect_options.on_visual) |f| f(v.screen_index, v.depth, v.index, &v.visual),
         };
         break :screen_blk first_screen orelse return out_err.set(.no_screen);
     };
-    global.i.socket_writer = global.i.socket_reader.stream.writer(io, write_buffer);
-    var sink: x11.RequestSink = .{ .writer = &global.i.socket_writer.interface };
+    pinned.socket_writer = pinned.socket_reader.stream.writer(io, write_buffer);
+    var sink: x11.RequestSink = .{ .writer = &pinned.socket_writer.interface };
 
-    const id_range = x11.IdRange.init(global.i.setup.resource_id_base, global.i.setup.resource_id_mask) catch
+    const id_range = x11.IdRange.init(pinned.setup.resource_id_base, pinned.setup.resource_id_mask) catch
         return out_err.set(.{ .protocol_error = .id_range });
     const needed_ids = window_count * fixed_ids_per_window;
     if (id_range.capacity() < needed_ids) {
@@ -315,26 +311,28 @@ pub fn connect(
         return out_err.set(.{ .protocol_error = .id_range_capacity });
     }
 
-    const depth = x11.Depth.init(global.i.screen.root_depth) orelse {
-        log.err("unsupported screen depth {}", .{global.i.screen.root_depth});
+    const depth = x11.Depth.init(pinned.screen.root_depth) orelse {
+        log.err("unsupported screen depth {}", .{pinned.screen.root_depth});
         return out_err.set(.{ .protocol_error = .depth });
     };
 
     const keycode_range = if (support_key_events) x11.KeycodeRange.init(
-        global.i.setup.min_keycode,
-        global.i.setup.max_keycode,
+        pinned.setup.min_keycode,
+        pinned.setup.max_keycode,
     ) catch |err| switch (err) {
         error.Protocol => return out_err.set(.{ .protocol_error = .keycode_range }),
     } else {};
 
     // don't wait on replies here, over a remote connection each one is a round trip
-    const setup_sequences = writeFlushConnectRequests(&sink, keycode_range) catch
-        return out_err.set(.{ .send_error = global.i.socket_writer.err.? });
+    const setup_sequences = writeFlushConnectRequests(&sink, keycode_range, pinned.screen.root) catch
+        return out_err.set(.{ .send_error = pinned.socket_writer.err.? });
 
-    global.conn = .{
+    return .{
         .sink = sink,
+        .socket_writer = &pinned.socket_writer,
         .source = source,
         .id_range = id_range,
+        .window_count = window_count,
         .depth = depth,
         .keycode_range = keycode_range,
         .state = .{ .setup = .{
@@ -349,7 +347,6 @@ pub fn connect(
             },
         } },
     };
-    global.onConnected();
 }
 
 /// Replies to the requests connect sends, received in SetupRequest.next order.
@@ -379,7 +376,7 @@ const SetupRequest = enum {
     keymap,
     dpi,
 
-    const first: SetupRequest = .present_extension;
+    pub const first: SetupRequest = .present_extension;
     fn next(request: SetupRequest) ?SetupRequest {
         return switch (request) {
             .present_extension => .wm_protocols_atom,
@@ -392,9 +389,10 @@ const SetupRequest = enum {
 };
 
 /// Writes and flushes the setup requests, returning their sequences.
-fn writeFlushConnectRequests(
+pub fn writeFlushConnectRequests(
     sink: *x11.RequestSink,
     keycode_range: if (support_key_events) x11.KeycodeRange else void,
+    root: x11.Window,
 ) error{WriteFailed}!std.EnumArray(SetupRequest, u16) {
     var sequences: std.EnumArray(SetupRequest, u16) = .initUndefined();
     var maybe_request: ?SetupRequest = .first;
@@ -416,10 +414,10 @@ fn writeFlushConnectRequests(
             .dpi => if (support_dpi_events) blk: {
                 // Select PropertyChange events on the root window so we get PropertyNotify
                 // when RESOURCE_MANAGER changes (e.g. via xrdb).
-                try sink.ChangeWindowAttributes(global.i.screen.root, .{
+                try sink.ChangeWindowAttributes(root, .{
                     .event_mask = .{ .PropertyChange = 1 },
                 });
-                break :blk try sendDpiGetProperty(sink);
+                break :blk try sendDpiGetProperty(sink, root);
             } else unreachable,
         });
     }
@@ -427,26 +425,25 @@ fn writeFlushConnectRequests(
     return sequences;
 }
 
-fn writeGetKeyboardMapping(sink: *x11.RequestSink, keycode_range: x11.KeycodeRange) error{WriteFailed}!u16 {
+pub fn writeGetKeyboardMapping(sink: *x11.RequestSink, keycode_range: x11.KeycodeRange) error{WriteFailed}!u16 {
     try sink.GetKeyboardMapping(keycode_range.min, keycode_range.count());
     return sink.sequence;
 }
 
 /// Whether a reply or error with this sequence is for the setup request zin
 /// expects next. An error for an earlier request is for one without a reply.
-fn isNextSetupSequence(setup: *const Setup, sequence: u16) error{X11UnexpectedMessage}!bool {
+pub fn isNextSetupSequence(conn: *const Connection, setup: *const Setup, sequence: u16) error{X11UnexpectedMessage}!bool {
     const expected = setup.sequences.get(setup.next);
     if (sequence == expected) return true;
-    if (sequenceBefore(expected, sequence)) {
+    if (sequenceBefore(conn, expected, sequence)) {
         log.err("X11 sent a reply or error for request {} before the one for setup request {t} ({})", .{ sequence, setup.next, expected });
         return error.X11UnexpectedMessage;
     }
     return false;
 }
 
-fn handleSetupReply(source: *x11.Source, reply: x11.servermsg.Reply, setup: *Setup) !void {
-    const received = &setup.received;
-    switch (setup.next) {
+pub fn handleSetupReply(conn: *Connection, source: *x11.Source, reply: x11.servermsg.Reply) !enum { pending, done } {
+    switch (conn.state.setup.next) {
         .present_extension => {
             const ext_reply, _ = try source.readReplyFull(reply, .QueryExtension);
             const ext = try x11.Extension.init(ext_reply) orelse {
@@ -454,35 +451,35 @@ fn handleSetupReply(source: *x11.Source, reply: x11.servermsg.Reply, setup: *Set
                 return error.X11PresentNotAvailable;
             };
             log.info("extension '{s}': {}", .{ x11.present.name.nativeSlice(), ext });
-            received.present_opcode_base = ext.opcode_base;
+            conn.state.setup.received.present_opcode_base = ext.opcode_base;
         },
         .wm_protocols_atom => {
             const atom_reply, _ = try source.readReplyFull(reply, .InternAtom);
-            received.wm_protocols = atom_reply.atom;
+            conn.state.setup.received.wm_protocols = atom_reply.atom;
         },
         .wm_delete_window_atom => {
             const atom_reply, _ = try source.readReplyFull(reply, .InternAtom);
-            received.wm_delete_window = atom_reply.atom;
+            conn.state.setup.received.wm_delete_window = atom_reply.atom;
         },
         .keymap => if (support_key_events) {
-            received.keymap = try readKeymapReply(source, reply);
+            conn.state.setup.received.keymap = try readKeymapReply(source, reply, conn.keycode_range);
         } else unreachable,
         .dpi => if (support_dpi_events) {
             const maybe_scale = try readDpiFromPropertyReply(source, reply.flexible);
-            received.dpi_scale = .{ .val = maybe_scale orelse 1.0 };
+            conn.state.setup.received.dpi_scale = .{ .val = maybe_scale orelse 1.0 };
         } else unreachable,
     }
-    setup.next = setup.next.next() orelse {
+    conn.state.setup.next = conn.state.setup.next.next() orelse {
         // copied first, setup is in the union being overwritten
-        const ready = setup.received;
-        global.conn.?.state = .{ .ready = ready };
+        const ready = conn.state.setup.received;
+        conn.state = .{ .ready = ready };
         log.debug("X11 setup done", .{});
-        return writeQueuedWindows();
+        return .done;
     };
+    return .pending;
 }
 
-fn readKeymapReply(source: *x11.Source, reply: x11.servermsg.Reply) !x11.keymap.Full {
-    const keyrange = global.conn.?.keycode_range;
+pub fn readKeymapReply(source: *x11.Source, reply: x11.servermsg.Reply, keyrange: x11.KeycodeRange) !x11.keymap.Full {
     const keysyms_per_keycode = reply.flexible;
     try source.replyDiscard(24);
     const expected_size = @as(u35, keyrange.count()) * @as(u35, keysyms_per_keycode) * 4;
@@ -505,88 +502,7 @@ fn readKeymapReply(source: *x11.Source, reply: x11.servermsg.Reply) !x11.keymap.
     return keymap;
 }
 
-/// in the order the app did things
-fn writeQueuedWindows() error{WriteFailed}!void {
-    const Op = struct {
-        order: u32,
-        window_id: common.WindowId,
-        kind: enum { create, show, foreground },
-        fn lessThan(_: void, a: @This(), b: @This()) bool {
-            return a.order < b.order;
-        }
-    };
-    var ops: [window_count * 3]Op = undefined;
-    var op_count: usize = 0;
-    for (&global.window_states, 0..) |*state, index| switch (state.*) {
-        .not_created, .created, .server_destroyed, .destroyed => {},
-        .queued => |*queued| {
-            const window_id: common.WindowId = @fromBackingInt(@intCast(index));
-            ops[op_count] = .{ .order = queued.create_order, .window_id = window_id, .kind = .create };
-            op_count += 1;
-            if (queued.show_order) |order| {
-                ops[op_count] = .{ .order = order, .window_id = window_id, .kind = .show };
-                op_count += 1;
-            }
-            if (queued.foreground_order) |order| {
-                ops[op_count] = .{ .order = order, .window_id = window_id, .kind = .foreground };
-                op_count += 1;
-            }
-        },
-    };
-    std.sort.insertion(Op, ops[0..op_count], {}, Op.lessThan);
-    var replayed: [window_count]bool = @splat(false);
-    for (ops[0..op_count]) |op| replayed[@backingInt(op.window_id)] = true;
-    for (ops[0..op_count]) |op| switch (op.window_id) {
-        inline else => |window_id| switch (op.kind) {
-            .create => {
-                const queued = global.window_states[@backingInt(window_id)].queued;
-                try window(window_id).writeCreate(queued.size, queued.pos, &queued.platform, queued.damaged);
-            },
-            .show => try window(window_id).handle().writeMap(),
-            .foreground => try window(window_id).handle().writeRaise(),
-        },
-    };
-    // after every queued request is written, the app can call back into zin
-    inline for (comptime std.meta.tags(common.WindowId)) |window_id| {
-        if (comptime window_id.getConfig().window_size_events) {
-            if (replayed[@backingInt(window_id)]) switch (global.window_states[@backingInt(window_id)]) {
-                .created => windowCallback(window_id)(.created),
-                // the app destroyed it in an earlier window's .created
-                .destroyed => {},
-                .not_created, .queued, .server_destroyed => unreachable,
-            };
-        }
-    }
-}
-
-/// Waits for the replies to the requests connect sent, and sends the
-/// requests for the windows the app created meanwhile.
-pub fn finishSetup() !void {
-    const conn = &global.conn.?;
-    if (conn.status == .error_returned) @panic("the X11 connection failed, the app must disconnect");
-    if (conn.state == .ready) return;
-    // the socket is shut down, zin won't write anything that needs setup
-    if (conn.status == .quit_requested) return;
-    errdefer conn.status = .error_returned;
-    if (try conn.canWrite()) conn.sink.writer.flush() catch |e| return conn.teeWriteError(e);
-    while (conn.state != .ready) try readHandleMessage(conn);
-}
-
-fn readHandleMessage(conn: *Connection) !void {
-    readHandleMessageInner(conn) catch |err| switch (err) {
-        error.EndOfStream => |e| return connectionClosed(conn, e),
-        error.ReadFailed => switch (global.i.socket_reader.err.?) {
-            error.ConnectionResetByPeer => |e| return connectionClosed(conn, e),
-            else => |e| return e,
-        },
-        else => |e| return e,
-    };
-}
-fn readHandleMessageInner(conn: *Connection) !void {
-    const msg_kind = try conn.source.readKind();
-    try x11HandleMessage(&conn.source, msg_kind);
-}
-fn connectionClosed(conn: *const Connection, reason: error{ EndOfStream, ConnectionResetByPeer }) error{X11ConnectionClosed}!void {
+pub fn connectionClosed(conn: *const Connection, reason: error{ EndOfStream, ConnectionResetByPeer }) error{X11ConnectionClosed}!void {
     // quitMainLoop shut the socket down
     if (conn.status == .quit_requested) return;
     log.err("X11 connection closed by the server{s} ({t})", .{
@@ -594,28 +510,6 @@ fn connectionClosed(conn: *const Connection, reason: error{ EndOfStream, Connect
         reason,
     });
     return error.X11ConnectionClosed;
-}
-pub fn disconnect(thread: common.ThreadId) void {
-    enforceThread(thread);
-    std.debug.assert(global.conn != null);
-    for (global.window_states, 0..) |state, index| switch (state) {
-        .not_created, .destroyed => {},
-        .queued, .created, .server_destroyed => std.debug.panic(
-            "disconnect called while window {t} exists",
-            .{@as(common.WindowId, @fromBackingInt(@intCast(index)))},
-        ),
-    };
-    global.onDisconnect();
-    global.conn.? = undefined;
-    global.conn = null;
-
-    x11.disconnect(global.i.socket_reader.io, global.i.socket_reader.stream);
-
-    global.i.on_unhandled_reply = undefined;
-    global.i.socket_writer = undefined;
-    global.i.screen = undefined;
-    global.i.setup = undefined;
-    global.i.socket_reader = undefined;
 }
 
 const xft_dpi_prefix = "Xft.dpi:";
@@ -715,7 +609,7 @@ fn parseXftDpiLine(line: []const u8, overflow: bool) ?XftDpiResult {
 /// Reads the whole GetProperty reply for RESOURCE_MANAGER and parses Xft.dpi
 /// from it. Returns the DPI scale factor, 1 (96 DPI) without Xft.dpi, or null
 /// if its value can't be used.
-fn readDpiFromPropertyReply(source: *x11.Source, value_format: u8) error{ ReadFailed, EndOfStream, Protocol }!?f32 {
+pub fn readDpiFromPropertyReply(source: *x11.Source, value_format: u8) error{ ReadFailed, EndOfStream, Protocol }!?f32 {
     const prop_header = try source.read3Header(.GetProperty);
     const maybe_dpi: ?f32 = blk: {
         // the property doesn't exist, e.g. nothing ran xrdb
@@ -754,8 +648,8 @@ fn readDpiFromPropertyReply(source: *x11.Source, value_format: u8) error{ ReadFa
     return scale;
 }
 
-fn sendDpiGetProperty(sink: *x11.RequestSink) error{WriteFailed}!u16 {
-    try sink.GetProperty(global.i.screen.root, .{
+pub fn sendDpiGetProperty(sink: *x11.RequestSink, root: x11.Window) error{WriteFailed}!u16 {
+    try sink.GetProperty(root, .{
         .property = .RESOURCE_MANAGER,
         .type = .STRING,
         .offset = 0,
@@ -768,15 +662,8 @@ fn sendDpiGetProperty(sink: *x11.RequestSink) error{WriteFailed}!u16 {
 
 // !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
 // TODO: this shouldn't be hardcoded, instead, it should be based on the app config
-const support_key_events = true;
-
-const support_dpi_events: bool = blk: {
-    for (0..@typeInfo(common.WindowId).@"enum".field_names.len) |window_id_int| {
-        const id: common.WindowId = @fromBackingInt(@intCast(window_id_int));
-        if (id.getConfig().dpi_events) break :blk true;
-    }
-    break :blk false;
-};
+pub const support_key_events = true;
+pub const support_dpi_events = true;
 const DpiScale = struct {
     val: if (support_dpi_events) f32 else void,
     pub fn scale(d: DpiScale, comptime T: type, value: T) T {
@@ -793,80 +680,12 @@ pub const WindowClass = struct {
     }
 };
 
-const Window = struct {
-    id: x11.Window,
-    callback: *const anyopaque,
-
-    pub fn destroy(self: Window) void {
-        var msg: [x11.destroy_window.len]u8 = undefined;
-        x11.destroy_window.serialize(&msg, self.id);
-        global.connection.sendOneOrPanic(&msg);
-    }
-    fn writeMap(self: Window) error{WriteFailed}!void {
-        if (!try global.conn.?.canWrite()) return;
-        global.conn.?.sink.MapWindow(self.id) catch |e| return global.conn.?.teeWriteError(e);
-    }
-    fn writeUnmap(self: Window) error{WriteFailed}!void {
-        if (!try global.conn.?.canWrite()) return;
-        global.conn.?.sink.UnmapWindow(self.id) catch |e| return global.conn.?.teeWriteError(e);
-    }
-    /// Raises the window to the top of the stack. It doesn't take the input
-    /// focus, which is left to the window manager.
-    fn writeRaise(self: Window) error{WriteFailed}!void {
-        if (!try global.conn.?.canWrite()) return;
-        global.conn.?.sink.ConfigureWindow(self.id, .{ .stack_mode = .above }) catch |e| return global.conn.?.teeWriteError(e);
-    }
-};
-
-const window_count = @typeInfo(common.WindowId).@"enum".field_names.len;
-
 pub const min_timer_id_int = 0;
 
 pub const global = struct {
-    var process_init_check: common.ProcessInitCheck = .{};
-    var thread_init_checks: [@typeInfo(common.ThreadId).@"enum".field_names.len]common.ThreadInitCheck = @splat(.{});
-    var use_auth: bool = true;
-
-    pub var conn: ?Connection = null;
-    // all decls in the i namespace are guaranteed to be initialized while conn
-    // is not null (after a successfull call to connect).
-    pub const i = struct {
-        pub var socket_reader: std.Io.net.Stream.Reader = undefined;
-        pub var setup: x11.Setup = undefined;
-        pub var screen: x11.ScreenHeader = undefined;
-        pub var socket_writer: std.Io.net.Stream.Writer = undefined;
-        pub var on_unhandled_reply: ?*const common.X11UnhandledReplyFn = undefined;
-    };
-
-    var callbacks: [window_count]?*const anyopaque = @splat(null);
-    var window_states: [window_count]WindowState = @splat(.not_created);
-    /// Set when a window is destroyed, to the last request sent then.
-    /// Errors for the window's ids up to it are races, including after the
-    /// app creates the window again.
-    var race_errors_through: [window_count]?u16 = @splat(null);
-    var next_queue_order: u32 = 0;
-    var window_custom_states: WindowCustomStates = .{};
-
-    pub fn windowCustomState(comptime window_id: common.WindowId) *WindowCustomState(window_id) {
-        return &@field(window_custom_states, @tagName(window_id));
-    }
-    pub fn onConnected() void {
-        window_states = @splat(.not_created);
-        race_errors_through = @splat(null);
-        next_queue_order = 0;
-        inline for (0..window_count) |window_id_int| {
-            const state = windowCustomState(@fromBackingInt(@intCast(window_id_int)));
-            state.onConnected();
-        }
-    }
-    pub fn onDisconnect() void {
-        window_states = @splat(.not_created);
-        race_errors_through = @splat(null);
-        inline for (0..window_count) |window_id_int| {
-            const state = windowCustomState(@fromBackingInt(@intCast(window_id_int)));
-            state.onDisconnect();
-        }
-    }
+    pub var process_init_check: common.ProcessInitCheck = .{};
+    /// Only accessed atomically.
+    var auth_order: x11.Authenticator.Order = .auth_first;
 };
 
 fn timerCount(comptime TimerId: type) usize {
@@ -887,7 +706,7 @@ fn timerCount(comptime TimerId: type) usize {
 /// is told, and the app can create it again. zin got its DestroyNotify by
 /// then, the last event the server sends for it, so only errors for
 /// requests zin sent earlier can still arrive, see race_errors_through.
-const WindowState = union(enum) {
+pub const WindowState = union(enum) {
     not_created,
     queued: QueuedWindow,
     created: CreatedWindow,
@@ -910,88 +729,30 @@ const CreatedWindow = struct {
     presenter: ?x11.Presenter = null,
 };
 
-fn nextQueueOrder() u32 {
-    defer global.next_queue_order += 1;
-    return global.next_queue_order;
-}
-
-fn eventWindow(x11_window: x11.Window) ?common.WindowId {
-    const window_id = global.conn.?.windowFromX11Id(x11_window) orelse {
-        log.debug("ignoring X11 event for window {} zin did not create", .{@backingInt(x11_window)});
-        return null;
-    };
-    return switch (global.window_states[@backingInt(window_id)]) {
-        .created => window_id,
-        // events still in flight when the app destroyed it
-        .destroyed => null,
-        // nothing else can create a window with zin's ids, and the server
-        // sends nothing for a window after its DestroyNotify
-        .not_created, .queued, .server_destroyed => null,
-    };
-}
-
 /// Whether request `a` was sent before request `b`. Sequences are 16 bits
 /// and wrap, so both are measured back from the last request sent, which
 /// is right while they're within 65536 requests of it.
-fn sequenceBefore(a: u16, b: u16) bool {
-    const last = global.conn.?.sink.sequence;
+pub fn sequenceBefore(conn: *const Connection, a: u16, b: u16) bool {
+    const last = conn.sink.sequence;
     return (last -% a) > (last -% b);
 }
 
-/// Forgets the race marks the server is past, before they're 65536
-/// requests old.
-fn onServerSequence(sequence: u16) void {
-    for (&global.race_errors_through) |*race| {
-        if (race.*) |through| {
-            if (sequenceBefore(through, sequence)) race.* = null;
-        }
-    }
-}
+pub const WindowCustomStateConfig = struct {
+    window_size_events: bool,
+    TimerId: type,
+};
 
-fn readEvent(source: *x11.Source, comptime category: x11.ServerMsgCategory) !@field(x11.servermsg, @tagName(category)) {
-    const event = try source.read2(category);
-    onServerSequence(event.sequence);
-    return event;
-}
-
-/// Something other than the app destroyed the window.
-fn onServerDestroyed(comptime window_id: common.WindowId) error{WriteFailed}!void {
-    const created = global.window_states[@backingInt(window_id)].created;
-    // the pixmaps may never have been created, so their frees can fail too
-    try freeWindowResources(window_id, created.presenter != null);
-    global.race_errors_through[@backingInt(window_id)] = global.conn.?.sink.sequence;
-    if (window_id.getConfig().destroyed_events) {
-        global.window_states[@backingInt(window_id)] = .not_created;
-        global.windowCustomState(window_id).onDestroyed();
-        windowCallback(window_id)(.{ .destroyed = .external });
-    } else {
-        log.info("X11 window {t} was destroyed by another client (enable destroyed_events to be told)", .{window_id});
-        global.window_states[@backingInt(window_id)] = .server_destroyed;
-    }
-}
-
-/// Frees the resources zin creates with a window, which outlive it.
-fn freeWindowResources(comptime window_id: common.WindowId, has_pixmaps: bool) error{WriteFailed}!void {
-    const conn = &global.conn.?;
-    if (!try conn.canWrite()) return;
-    if (has_pixmaps) {
-        for (conn.windowPixmaps(window_id)) |pixmap| {
-            conn.sink.FreePixmap(pixmap) catch |e| return conn.teeWriteError(e);
-        }
-    }
-    conn.sink.FreeGc(gcFromWindow(conn.windowXid(window_id))) catch |e| return conn.teeWriteError(e);
-}
-fn WindowCustomState(window_id: common.WindowId) type {
+pub fn WindowCustomState(config: WindowCustomStateConfig) type {
     return struct {
-        client_size: if (window_id.getConfig().window_size_events)
+        client_size: if (config.window_size_events)
             common.XY(i32)
         else
-            void = if (window_id.getConfig().window_size_events)
+            void = if (config.window_size_events)
             .{ .x = 0, .y = 0 }
         else {},
         timers: [timer_count]?Timer = @splat(null),
 
-        pub const timer_count = timerCount(window_id.getConfig().TimerId());
+        pub const timer_count = timerCount(config.TimerId);
 
         const Self = @This();
         pub fn onConnected(self: *Self) void {
@@ -1005,255 +766,12 @@ fn WindowCustomState(window_id: common.WindowId) type {
         }
     };
 }
-const WindowCustomStates = blk: {
-    var types: [window_count]type = undefined;
-    var attrs: [window_count]std.lang.Type.Struct.FieldAttributes = undefined;
-    for (&types, &attrs, std.meta.tags(common.WindowId)) |*T, *attr, window_id| {
-        T.* = WindowCustomState(window_id);
-        attr.* = .{ .default_value_ptr = &(WindowCustomState(window_id){}) };
-    }
-    break :blk @Struct(.auto, null, std.meta.fieldNames(common.WindowId), &types, &attrs);
-};
-
-const WindowAndTimerId = blk: {
-    var types: [window_count]type = undefined;
-    var attrs: [window_count]std.lang.Type.Union.FieldAttributes = undefined;
-    for (&types, &attrs, std.meta.tags(common.WindowId)) |*T, *attr, window_id| {
-        T.* = window_id.getConfig().TimerId();
-        attr.* = .{ .@"align" = if (T.* == noreturn) 1 else null };
-    }
-    break :blk @Union(.auto, common.WindowId, std.meta.fieldNames(common.WindowId), &types, &attrs);
-};
-
 const Timer = struct {
     start: std.Io.Timestamp,
     duration_nanos: u64,
 };
 
-// The raw access functions call finishSetup first, so the requests the app
-// sends itself on its windows reach the server after zin creates them.
-// Requests must go through x11Sink, zin matches server messages to its
-// requests by counting them.
-
-/// Access the global x11 socket.
-/// This should only be called while connected (after a successfull call to connect).
-pub fn x11Socket() !std.Io.net.Socket.Handle {
-    std.debug.assert(global.conn != null);
-    try finishSetup();
-    return global.i.socket_reader.stream.socket.handle;
-}
-/// Access the global request sink.
-/// This should only be called while connected (after a successfull call to connect).
-pub fn x11Sink() !*x11.RequestSink {
-    std.debug.assert(global.conn != null);
-    try finishSetup();
-    return &global.conn.?.sink;
-}
-/// Access the global socket reader.
-/// This should only be called while connected (after a successfull call to connect).
-pub fn x11SocketReader() !*std.Io.net.Stream.Reader {
-    std.debug.assert(global.conn != null);
-    try finishSetup();
-    return &global.i.socket_reader;
-}
-/// Access the global x11 Source.
-/// This should only be called while connected (after a successfull call to connect).
-pub fn x11Source() !*x11.Source {
-    std.debug.assert(global.conn != null);
-    try finishSetup();
-    return &global.conn.?.source;
-}
-
-fn windowCallback(comptime window_id: common.WindowId) *const fn (common.Callback(window_id)) void {
-    return @ptrCast(@alignCast(global.callbacks[@backingInt(window_id)].?));
-}
-
-pub fn window(window_id: common.WindowId) type {
-    const config = window_id.getConfig();
-
-    return struct {
-        const Self = @This();
-
-        fn handle() Window {
-            return .{
-                .id = global.conn.?.windowXid(window_id),
-                .callback = global.callbacks[@backingInt(window_id)].?,
-            };
-        }
-
-        pub fn registerClass(
-            comptime def: common.WindowClassDefinition(window_id),
-            runtime_config: common.WindowClassRuntimeConfig,
-        ) void {
-            _ = runtime_config;
-            std.debug.assert(global.callbacks[@backingInt(window_id)] == null);
-            global.callbacks[@backingInt(window_id)] = @ptrCast(def.callback);
-        }
-        pub fn unregisterClass() void {
-            std.debug.assert(global.callbacks[@backingInt(window_id)] != null);
-            switch (state().*) {
-                .not_created, .destroyed => {},
-                .queued, .created, .server_destroyed => @panic("unregisterClass called while its window exists"),
-            }
-            global.callbacks[@backingInt(window_id)] = null;
-        }
-        fn state() *WindowState {
-            return &global.window_states[@backingInt(window_id)];
-        }
-        fn panicIfErrorReturned() void {
-            if (global.conn.?.status == .error_returned) @panic("the X11 connection failed, the app must disconnect");
-        }
-        fn panicIfAppDoesntHave(comptime api: []const u8) void {
-            switch (state().*) {
-                .not_created => @panic(api ++ " called on a window that's not created"),
-                .destroyed => @panic(api ++ " called on a window that was destroyed"),
-                .queued, .created, .server_destroyed => {},
-            }
-        }
-        pub fn create(opt: common.CreateWindowOptions) common.CreateWindowError!void {
-            panicIfErrorReturned();
-            if (global.callbacks[@backingInt(window_id)] == null) @panic("create called before registerClass");
-            switch (state().*) {
-                .not_created => {},
-                .queued, .created, .server_destroyed => @panic("create called on a window that's already created"),
-                .destroyed => @panic("create called on a window the app destroyed, hide windows to show them again"),
-            }
-            _ = try global.conn.?.canWrite();
-            // the window's size depends on the DPI, .created comes once zin knows it
-            if (global.conn.?.state != .ready) {
-                state().* = .{ .queued = .{
-                    .size = opt.size,
-                    .pos = opt.pos,
-                    .platform = opt.platform,
-                    .create_order = nextQueueOrder(),
-                } };
-                return;
-            }
-            try writeCreate(opt.size, opt.pos, &opt.platform, false);
-            if (comptime window_id.getConfig().window_size_events) windowCallback(window_id)(.created);
-        }
-        fn writeCreate(
-            size_init: common.WindowSizeInit,
-            pos: ?common.XY(i32),
-            platform: *const CreateWindowOptions,
-            damaged: bool,
-        ) error{WriteFailed}!void {
-            const bg = global.conn.?.x11FromRgb(config.background);
-            const size = windowPixelSizeFromInit(size_init, global.conn.?.state.ready.dpi_scale);
-            try createWindow(&config, size, pos, bg, global.conn.?.windowXid(window_id), platform);
-            state().* = .{ .created = .{ .size = size, .damaged = damaged } };
-            if (comptime window_id.getConfig().window_size_events) global.windowCustomState(window_id).client_size = size;
-        }
-        /// The window can't be created again, hide it instead to show it
-        /// again later.
-        pub fn destroy() void {
-            panicIfAppDoesntHave("destroy");
-            switch (state().*) {
-                .not_created, .destroyed => unreachable,
-                .queued => {},
-                // the app's own requests on it up to now are races
-                .server_destroyed => global.race_errors_through[@backingInt(window_id)] = global.conn.?.sink.sequence,
-                .created => |created| {
-                    // status has it, mainLoop returns it
-                    freeWindowResources(window_id, created.presenter != null) catch |err| switch (err) {
-                        error.WriteFailed => {},
-                    };
-                    if (global.conn.?.status == .running) {
-                        global.conn.?.sink.DestroyWindow(
-                            global.conn.?.windowXid(window_id),
-                        ) catch |e| global.conn.?.setWriteError(e);
-                    }
-                    // requests sent before the server gets the DestroyWindow can fail
-                    global.race_errors_through[@backingInt(window_id)] = global.conn.?.sink.sequence;
-                },
-            }
-            state().* = .destroyed;
-            global.windowCustomState(window_id).onDestroyed();
-            if (comptime window_id.getConfig().destroyed_events) windowCallback(window_id)(.{ .destroyed = .app });
-        }
-        pub fn getClientSize() common.XY(i32) {
-            if (!window_id.getConfig().window_size_events) @compileError("getClientSize disabled because window_size_events is false");
-            panicIfAppDoesntHave("getClientSize");
-            switch (state().*) {
-                .not_created, .destroyed => unreachable,
-                .queued => @panic("getClientSize called before the window's .created callback"),
-                .created, .server_destroyed => {},
-            }
-            return global.windowCustomState(window_id).client_size;
-        }
-        pub fn show() void {
-            panicIfErrorReturned();
-            panicIfAppDoesntHave("show");
-            switch (state().*) {
-                .not_created, .destroyed => unreachable,
-                .queued => |*queued| if (queued.show_order == null) {
-                    queued.show_order = nextQueueOrder();
-                },
-                // status has it, mainLoop returns it
-                .created => handle().writeMap() catch |err| switch (err) {
-                    error.WriteFailed => {},
-                },
-                .server_destroyed => {},
-            }
-        }
-        pub fn hide() void {
-            panicIfErrorReturned();
-            panicIfAppDoesntHave("hide");
-            switch (state().*) {
-                .not_created, .destroyed => unreachable,
-                .queued => |*queued| queued.show_order = null,
-                // status has it, mainLoop returns it
-                .created => handle().writeUnmap() catch |err| switch (err) {
-                    error.WriteFailed => {},
-                },
-                .server_destroyed => {},
-            }
-        }
-        /// Raises the window to the top of the stack. It doesn't take the input
-        /// focus, which is left to the window manager.
-        pub fn foreground() void {
-            panicIfErrorReturned();
-            panicIfAppDoesntHave("foreground");
-            switch (state().*) {
-                .not_created, .destroyed => unreachable,
-                .queued => |*queued| queued.foreground_order = nextQueueOrder(),
-                // status has it, mainLoop returns it
-                .created => handle().writeRaise() catch |err| switch (err) {
-                    error.WriteFailed => {},
-                },
-                .server_destroyed => {},
-            }
-        }
-        pub fn invalidate() void {
-            panicIfErrorReturned();
-            panicIfAppDoesntHave("invalidate");
-            switch (state().*) {
-                .not_created, .destroyed => unreachable,
-                .queued => |*queued| queued.damaged = true,
-                .created => |*created| created.damaged = true,
-                .server_destroyed => {},
-            }
-        }
-        pub fn startTimerMillis(id: window_id.getConfig().TimerId(), millis: u32) void {
-            startTimerNanos(id, std.time.ns_per_ms * @as(u64, millis));
-        }
-        pub fn startTimerNanos(id: window_id.getConfig().TimerId(), nanos: u64) void {
-            panicIfErrorReturned();
-            panicIfAppDoesntHave("startTimer");
-            const timers = &global.windowCustomState(window_id).timers;
-            timers[common.intFromTimerId(usize, window_id.getConfig().TimerId(), id)] = .{
-                .start = .now(global.i.socket_reader.io, .awake),
-                .duration_nanos = nanos,
-            };
-        }
-    };
-}
-
-pub fn gcFromWindow(id: x11.Window) x11.GraphicsContext {
-    const off = global.conn.?.id_range.offset(@fromBackingInt(@intCast(@backingInt(id)))).?;
-    return global.conn.?.id_range.addAssumeCapacity(off + 1).graphicsContext();
-}
-fn windowPixelSizeFromInit(init: common.WindowSizeInit, dpi_scale: DpiScale) common.XY(i32) {
+pub fn windowPixelSizeFromInit(init: common.WindowSizeInit, dpi_scale: DpiScale) common.XY(i32) {
     return switch (init) {
         .default => @panic("todo"),
         // !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
@@ -1292,18 +810,20 @@ pub const CreateWindowOptions = struct {
     cursor: x11.Cursor = .none,
 };
 
-fn createWindow(
-    config: *const common.WindowConfigData,
+pub fn createWindow(
+    conn: *Connection,
+    root: x11.Window,
+    mouse_events: bool,
     size: common.XY(i32),
     maybe_pos: ?common.XY(i32),
     bg: u32,
     id: x11.Window,
     opt: *const CreateWindowOptions,
 ) error{WriteFailed}!void {
-    if (!try global.conn.?.canWrite()) return;
-    global.conn.?.sink.CreateWindow(.{
+    if (!try conn.canWrite()) return;
+    conn.sink.CreateWindow(.{
         .window_id = id,
-        .parent_window_id = global.i.screen.root,
+        .parent_window_id = root,
         .depth = opt.depth,
         .x = if (maybe_pos) |*p| clampFromI32(i16, p.x) else 0,
         .y = if (maybe_pos) |*p| clampFromI32(i16, p.y) else 0,
@@ -1327,11 +847,11 @@ fn createWindow(
         .event_mask = .{
             .KeyPress = 1,
             .KeyRelease = 1,
-            .ButtonPress = if (config.mouse_events) 1 else 0,
-            .ButtonRelease = if (config.mouse_events) 1 else 0,
-            // .EnterWindow = if (config.mouse_events) 1 else 0,
-            // .LeaveWindow = if (config.mouse_events) 1 else 0,
-            .PointerMotion = if (config.mouse_events) 1 else 0,
+            .ButtonPress = if (mouse_events) 1 else 0,
+            .ButtonRelease = if (mouse_events) 1 else 0,
+            // .EnterWindow = if (mouse_events) 1 else 0,
+            // .LeaveWindow = if (mouse_events) 1 else 0,
+            .PointerMotion = if (mouse_events) 1 else 0,
             .Exposure = 1,
             // CirculateNotify, ConfigureNotify, DestroyNotify, GravityNotify,
             // MapNotify, ReparentNotify and UnmapNotify, zin needs DestroyNotify
@@ -1341,23 +861,23 @@ fn createWindow(
         .dont_propagate = opt.dont_propagate,
         .colormap = opt.colormap,
         .cursor = opt.cursor,
-    }) catch |e| return global.conn.?.teeWriteError(e);
-    global.conn.?.sink.ChangeProperty(
+    }) catch |e| return conn.teeWriteError(e);
+    conn.sink.ChangeProperty(
         .replace,
         id,
-        global.conn.?.state.ready.wm_protocols,
+        conn.state.ready.wm_protocols,
         .ATOM,
         u32,
-        .init(&[_]u32{@backingInt(global.conn.?.state.ready.wm_delete_window)}, 1),
-    ) catch |e| return global.conn.?.teeWriteError(e);
-    global.conn.?.sink.CreateGc(
-        gcFromWindow(id),
+        .init(&[_]u32{@backingInt(conn.state.ready.wm_delete_window)}, 1),
+    ) catch |e| return conn.teeWriteError(e);
+    conn.sink.CreateGc(
+        conn.gcFromWindow(id),
         id.drawable(),
         .{
             .background = bg,
             .foreground = 0x224477bb,
         },
-    ) catch |e| return global.conn.?.teeWriteError(e);
+    ) catch |e| return conn.teeWriteError(e);
 }
 
 pub fn clampFromI32(comptime T: type, i: i32) T {
@@ -1451,7 +971,7 @@ pub fn asciiFromKeysym(vk: VirtualKey) ?u8 {
     };
 }
 
-fn mouseButtonFromMsg(detail: u8) ?common.MouseButtonId {
+pub fn mouseButtonFromMsg(detail: u8) ?common.MouseButtonId {
     return switch (detail) {
         1 => .left,
         2 => .middle,
@@ -1461,7 +981,7 @@ fn mouseButtonFromMsg(detail: u8) ?common.MouseButtonId {
 }
 
 /// The X server reports a wheel as presses of buttons 4 to 7, one per notch.
-fn mouseScrollFromMsg(detail: u8) ?common.XY(f32) {
+pub fn mouseScrollFromMsg(detail: u8) ?common.XY(f32) {
     return switch (detail) {
         4 => .{ .x = 0, .y = 1 },
         5 => .{ .x = 0, .y = -1 },
@@ -1471,79 +991,8 @@ fn mouseScrollFromMsg(detail: u8) ?common.XY(f32) {
     };
 }
 
-fn drawWindow(comptime window_id: common.WindowId) error{WriteFailed}!enum { rendered, not_ready } {
-    if (!try global.conn.?.canWrite()) return .not_ready;
-    const created = &global.window_states[@backingInt(window_id)].created;
-    const config = window_id.getConfig();
-    const xid = global.conn.?.windowXid(window_id);
-
-    if (created.presenter == null) {
-        created.presenter = .{
-            .opcode_base = global.conn.?.state.ready.present_opcode_base,
-            .depth = global.conn.?.depth,
-            .window_id = xid,
-            .event_id = global.conn.?.windowPresentEventId(window_id),
-            .pixmaps = global.conn.?.windowPixmaps(window_id),
-        };
-        created.presenter.?.init(&global.conn.?.sink, @intCast(created.size.x), @intCast(created.size.y)) catch |e|
-            return global.conn.?.teeWriteError(e);
-    }
-
-    const back_pixmap = created.presenter.?.beginFrame() orelse return .not_ready;
-    created.damaged = false;
-
-    var text_id_check: common.TextIdCheck(config.TextId) = .{};
-    windowCallback(window_id)(.{ .draw = .{
-        .window = xid,
-        .pixmap = back_pixmap,
-        .text_id_check = &text_id_check,
-        .client_size = if (config.window_size_events) global.windowCustomState(window_id).client_size else {},
-        .background = if (comptime config.dynamic_background) config.background else {},
-    } });
-    if (!try global.conn.?.canWrite()) return .rendered;
-
-    switch (global.window_states[@backingInt(window_id)]) {
-        .created => |*still_created| still_created.presenter.?.endFrame(&global.conn.?.sink) catch |e|
-            return global.conn.?.teeWriteError(e),
-        // the app destroyed it while drawing
-        .destroyed => {},
-        .not_created, .queued, .server_destroyed => unreachable,
-    }
-    return .rendered;
-}
-
-/// Tells the app about server-side changes to its windows, then draws the
-/// damaged ones. Returns how many it drew.
-pub fn x11UpdateWindows() error{WriteFailed}!usize {
-    var update_count: usize = 0;
-    inline for (comptime std.meta.tags(common.WindowId)) |window_id| {
-        // the app quit, it gets no more callbacks
-        if (global.conn.?.status == .quit_requested) return update_count;
-        if (window_id.getConfig().window_size_events) {
-            switch (global.window_states[@backingInt(window_id)]) {
-                .not_created, .queued, .server_destroyed, .destroyed => {},
-                .created => |created| {
-                    const client_size = &global.windowCustomState(window_id).client_size;
-                    if (client_size.x != created.size.x or client_size.y != created.size.y) {
-                        client_size.* = created.size;
-                        windowCallback(window_id)(.{ .window_size = created.size });
-                    }
-                },
-            }
-        }
-        switch (global.window_states[@backingInt(window_id)]) {
-            .not_created, .queued, .server_destroyed, .destroyed => {},
-            .created => |created| if (created.damaged) switch (try drawWindow(window_id)) {
-                .rendered => update_count += 1,
-                .not_ready => {},
-            },
-        }
-    }
-    return update_count;
-}
-
 pub const PollResult = enum { ready, timeout, interrupted };
-fn pollSocketReader(poll_handle: PollHandle, socket_reader: *std.Io.net.Stream.Reader, timeout_nanos: ?u64) !PollResult {
+pub fn pollSocketReader(poll_handle: PollHandle, socket_reader: *std.Io.net.Stream.Reader, timeout_nanos: ?u64) !PollResult {
     if (socket_reader.interface.bufferedLen() > 0) return .ready;
     return poll(poll_handle, socket_reader.stream.socket.handle, timeout_nanos);
 }
@@ -1660,22 +1109,13 @@ fn pollResult(count: usize) PollResult {
     };
 }
 
-const Timeout = union(enum) {
-    none,
-    nanos: u64,
-    expired: WindowAndTimerId,
-    pub fn initExpired(comptime window_id: common.WindowId, timer_id: window_id.getConfig().TimerId()) Timeout {
-        return switch (window_id) {
-            inline else => |case_window_id| .{ .expired = @unionInit(WindowAndTimerId, @tagName(case_window_id), timer_id) },
-        };
-    }
-};
-fn minTimeoutNanos(maybe_previous: ?u64, nanos: u64) u64 {
+pub fn minTimeoutNanos(maybe_previous: ?u64, nanos: u64) u64 {
     return @min(maybe_previous orelse return nanos, nanos);
 }
-fn resolveNow(maybe_now_ref: *?std.Io.Timestamp) std.Io.Timestamp {
+
+pub fn resolveNow(io: std.Io, maybe_now_ref: *?std.Io.Timestamp) std.Io.Timestamp {
     if (maybe_now_ref.* == null) {
-        maybe_now_ref.* = .now(global.i.socket_reader.io, .awake);
+        maybe_now_ref.* = .now(io, .awake);
     }
     return maybe_now_ref.*.?;
 }
@@ -1687,498 +1127,7 @@ fn debugPanic(comptime fmt: []const u8, args: anytype) void {
     }
 }
 
-fn getTimerMinTimeout(maybe_now_ref: *?std.Io.Timestamp) Timeout {
-    var maybe_min_nanos: ?u64 = null;
-    inline for (comptime std.meta.tags(common.WindowId)) |window_id| {
-        const timers = &global.windowCustomState(window_id).timers;
-        for (timers, 0..) |maybe_timer, timer_index| {
-            const timer = maybe_timer orelse continue;
-            const diff_nanos: u64 = @intCast(timer.start.durationTo(resolveNow(maybe_now_ref)).toNanoseconds());
-            const TimerId = window_id.getConfig().TimerId();
-            if (diff_nanos >= timer.duration_nanos) {
-                timers[timer_index].?.start = maybe_now_ref.*.?;
-                return .initExpired(window_id, common.timerIdFromInt(TimerId, timer_index));
-            }
-            maybe_min_nanos = minTimeoutNanos(maybe_min_nanos, timer.duration_nanos - diff_nanos);
-        }
-    }
-    return if (maybe_min_nanos) |nanos| .{ .nanos = nanos } else .none;
-}
-
-fn drainSocket(poll_handle: PollHandle) !enum { quit, handled_messages, no_messages } {
-    var handled_message: bool = false;
-    while (true) switch (try pollSocketReader(poll_handle, &global.i.socket_reader, 0)) {
-        // the app quit, it gets no more callbacks
-        .ready => if (global.conn.?.status == .quit_requested) return .quit else {
-            try readHandleMessage(&global.conn.?);
-            handled_message = true;
-        },
-        .timeout, .interrupted => return if (handled_message) .handled_messages else .no_messages,
-    };
-}
-
-pub fn mainLoop() !void {
-    if (global.conn.?.status == .error_returned) @panic("the X11 connection failed, the app must disconnect");
-    mainLoopInner() catch |err| {
-        global.conn.?.status = .error_returned;
-        return err;
-    };
-}
-fn mainLoopInner() !void {
-    const poll_handle: PollHandle = .init();
-    defer poll_handle.deinit();
-
-    var check_windows: bool = true;
-    while (true) {
-        if (try global.conn.?.canWrite()) global.conn.?.sink.writer.flush() catch |e| return global.conn.?.teeWriteError(e);
-
-        switch (try drainSocket(poll_handle)) {
-            .quit => return,
-            .handled_messages => check_windows = true,
-            .no_messages => {},
-        }
-
-        var maybe_now: ?std.Io.Timestamp = null;
-        const timer: union(enum) {
-            expired: WindowAndTimerId,
-            wait_nanos: ?u64,
-        } = switch (getTimerMinTimeout(&maybe_now)) {
-            .none => .{ .wait_nanos = null },
-            .nanos => |nanos| .{ .wait_nanos = nanos },
-            .expired => |expired| .{ .expired = expired },
-        };
-
-        const expired: WindowAndTimerId = blk_expired: switch (timer) {
-            .wait_nanos => |timeout_nanos| {
-                if (check_windows) {
-                    _ = try x11UpdateWindows();
-                    check_windows = false;
-                    continue;
-                }
-                switch (try pollSocketReader(poll_handle, &global.i.socket_reader, timeout_nanos)) {
-                    .ready, .interrupted => continue,
-                    .timeout => {
-                        var new_now: ?std.Io.Timestamp = null;
-                        break :blk_expired switch (getTimerMinTimeout(&new_now)) {
-                            .none => unreachable,
-                            .nanos => unreachable,
-                            .expired => |expired| expired,
-                        };
-                    },
-                }
-            },
-            .expired => |expired| expired,
-        };
-        switch (expired) {
-            inline else => |timer_id, window_id| switch (@typeInfo(@TypeOf(timer_id))) {
-                .void => windowCallback(window_id)(.{ .timer = {} }),
-                .@"enum" => {
-                    @panic("todo");
-                },
-                else => |TimerId| @compileError("todo: handle TimerId type: " ++ @tagName(TimerId)),
-            },
-        }
-        check_windows = true;
-    }
-}
-pub fn quitMainLoop() void {
-    if (global.conn == null) @panic("quitMainLoop called while not connected");
-    switch (global.conn.?.status) {
-        .running => {
-            // the requests the app made before quitting, a failure doesn't matter anymore
-            global.conn.?.sink.writer.flush() catch |err| switch (err) {
-                error.WriteFailed => {},
-            };
-            global.conn.?.status = .quit_requested;
-        },
-        // doesn't matter anymore
-        .write_failed => global.conn.?.status = .quit_requested,
-        .quit_requested, .error_returned => {},
-    }
-    const reader = &global.i.socket_reader;
-    reader.stream.shutdown(reader.io, .both) catch |err| switch (err) {
-        error.SystemResources,
-        error.NetworkDown,
-        error.Unexpected,
-        error.Canceled,
-        => |e| std.debug.panic("shutdown failed with {s}", .{@errorName(e)}),
-        error.ConnectionResetByPeer,
-        error.SocketUnconnected,
-        error.ConnectionAborted,
-        => {},
-    };
-}
-
-pub fn x11HandleMessage(source: *x11.Source, msg_kind: x11.ServerMsgKind) !void {
-    switch (msg_kind) {
-        .Error => {
-            const err = try source.read2(.Error);
-            defer onServerSequence(err.sequence);
-            switch (global.conn.?.state) {
-                .setup => |*setup| {
-                    if (try isNextSetupSequence(setup, err.sequence)) {
-                        log.err("X11 setup request {t} failed: {f}", .{ setup.next, err });
-                    } else {
-                        // the app's requests wait for setup, so it's one of zin's without a reply
-                        log.err("an X11 request zin sent during setup failed: {f}", .{err});
-                    }
-                    return error.X11SetupRequestFailed;
-                },
-                .ready => {},
-            }
-            if (support_key_events and global.conn.?.keymap_sequence == err.sequence) {
-                log.err("X11 GetKeyboardMapping failed: {f}", .{err});
-                return error.X11GetKeymapFailed;
-            }
-            if (support_dpi_events and global.conn.?.dpi_get_property_sequence == err.sequence) {
-                log.err("X11 GetProperty RESOURCE_MANAGER (for the DPI) failed: {f}", .{err});
-                return error.X11GetDpiFailed;
-            }
-            // only these errors name a resource in generic
-            const resource_error = switch (err.code) {
-                .window, .pixmap, .drawable, .gcontext => true,
-                else => false,
-            };
-            if (resource_error) if (global.conn.?.windowFromResource(err.generic)) |window_id| {
-                const index = @backingInt(window_id);
-                const race = switch (global.window_states[index]) {
-                    // zin sends nothing for it and the app wasn't told, so
-                    // every error is for a request sent before the destroy
-                    .server_destroyed => true,
-                    .not_created, .queued, .created, .destroyed => if (global.race_errors_through[index]) |through|
-                        !sequenceBefore(through, err.sequence)
-                    else
-                        false,
-                };
-                if (race) {
-                    log.debug("ignoring X11 error for window {t}, which was destroyed: {f}", .{ window_id, err });
-                    return;
-                }
-            };
-            std.debug.panic("Unhandled X11 Error: {f}", .{err});
-        },
-        .Reply => {
-            const reply = try source.read2(.Reply);
-            onServerSequence(reply.sequence);
-
-            switch (global.conn.?.state) {
-                .setup => |*setup| {
-                    if (try isNextSetupSequence(setup, reply.sequence)) return handleSetupReply(source, reply, setup);
-                    // the app can't send requests until setup is done
-                    log.err("X11 sent a reply for request {} but setup request {t} ({}) is next", .{ reply.sequence, setup.next, setup.sequences.get(setup.next) });
-                    return error.X11UnexpectedMessage;
-                },
-                .ready => {},
-            }
-
-            if (support_key_events and global.conn.?.keymap_sequence == reply.sequence) {
-                global.conn.?.keymap_sequence = null;
-                global.conn.?.state.ready.keymap = try readKeymapReply(source, reply);
-                return;
-            }
-            if (support_dpi_events) {
-                if (global.conn.?.dpi_get_property_sequence) |seq| {
-                    if (reply.sequence == seq) {
-                        global.conn.?.dpi_get_property_sequence = null;
-                        const maybe_scale = try readDpiFromPropertyReply(source, reply.flexible);
-                        const ready = &global.conn.?.state.ready;
-                        const old = ready.dpi_scale;
-                        if (maybe_scale) |scale| {
-                            ready.dpi_scale = .{ .val = scale };
-                            if (old.val != scale) {
-                                inline for (comptime std.meta.tags(common.WindowId)) |window_id| {
-                                    if (global.conn.?.status == .quit_requested) return;
-                                    if (window_id.getConfig().dpi_events) {
-                                        switch (global.window_states[@backingInt(window_id)]) {
-                                            .not_created, .destroyed => {},
-                                            .queued, .created, .server_destroyed => windowCallback(window_id)(.dpi_change),
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        return;
-                    }
-                }
-            }
-
-            const remaining = source.replyRemainingSize();
-            if (global.i.on_unhandled_reply) |func| {
-                try func(reply.flexible, reply.sequence, reply.word_count);
-                // quitMainLoop shut the socket down, the rest of the reply
-                // doesn't matter
-                if (global.conn.?.status == .quit_requested) return;
-                const new_remaining = source.replyRemainingSize();
-                if (new_remaining != remaining) {
-                    try source.discardRemaining();
-                    return;
-                }
-                log.info("unhandled X11 {f}", .{source.readFmtDropError()});
-            } else {
-                log.info("unhandled X11 {f} (set the x11_on_unhandled_reply configure option to handle it)", .{source.readFmtDropError()});
-            }
-            try source.discardRemaining();
-            return error.X11UnhandledReply;
-        },
-        inline .KeyPress, .KeyRelease => |_, kind| {
-            const event = try readEvent(source, kind);
-            const w = eventWindow(event.event) orelse return;
-            switch (w) {
-                inline else => |window_id| if (window_id.getConfig().key_events) {
-                    if (global.conn.?.state.ready.keymap.getKeysym(event.keycode, event.state.mod())) |keysym| {
-                        windowCallback(window_id)(.{ .key = keyFromX11(
-                            if (kind == .KeyPress) .down else .up,
-                            event.keycode,
-                            event.state,
-                            keysym,
-                        ) });
-                    } else |e| switch (e) {
-                        error.KeycodeTooSmall => log.err("{t} keycode {} is too small", .{ kind, event.keycode }),
-                    }
-                },
-            }
-        },
-        .ButtonPress => {
-            const event = try readEvent(source, .ButtonPress);
-            const w = eventWindow(event.event) orelse return;
-            const pos: common.XY(i32) = .{ .x = @intCast(event.event_x), .y = @intCast(event.event_y) };
-            if (mouseScrollFromMsg(event.button)) |scroll| {
-                switch (w) {
-                    inline else => |window_id| if (window_id.getConfig().mouse_events) {
-                        windowCallback(window_id)(.{ .mouse = .{
-                            .position = pos,
-                            .kind = .{ .scroll = scroll },
-                            .down = .{
-                                .left = event.state.button1,
-                                .right = event.state.button3,
-                                .middle = event.state.button2,
-                            },
-                        } });
-                    },
-                }
-                return;
-            }
-            const button_id = mouseButtonFromMsg(event.button) orelse {
-                log.warn("no mapping for X11 button {} to zin (ButtonPress)", .{event.button});
-                return;
-            };
-            switch (w) {
-                inline else => |window_id| if (window_id.getConfig().mouse_events) {
-                    windowCallback(window_id)(.{ .mouse = .{
-                        .position = pos,
-                        .kind = .{ .button = .{ .id = button_id, .state = .down } },
-                        .down = .{
-                            .left = event.state.button1 or (button_id == .left),
-                            .right = event.state.button3 or (button_id == .right),
-                            .middle = event.state.button2 or (button_id == .middle),
-                        },
-                    } });
-                },
-            }
-        },
-        .ButtonRelease => {
-            const event = try readEvent(source, .ButtonRelease);
-            const w = eventWindow(event.event) orelse return;
-            // the press of a wheel button is the whole event
-            if (mouseScrollFromMsg(event.button) != null) return;
-            const button_id = mouseButtonFromMsg(event.button) orelse {
-                log.warn("no mapping for X11 button {} to zin (ButtonRelease)", .{event.button});
-                return;
-            };
-            switch (w) {
-                inline else => |window_id| if (window_id.getConfig().mouse_events) {
-                    windowCallback(window_id)(.{ .mouse = .{
-                        .position = .{ .x = @intCast(event.event_x), .y = @intCast(event.event_y) },
-                        .kind = .{ .button = .{ .id = button_id, .state = .up } },
-                        .down = .{
-                            .left = event.state.button1 and (button_id != .left),
-                            .right = event.state.button3 and (button_id != .right),
-                            .middle = event.state.button2 and (button_id != .middle),
-                        },
-                    } });
-                },
-            }
-        },
-        .MotionNotify => {
-            const event = try readEvent(source, .MotionNotify);
-            const w = eventWindow(event.event) orelse return;
-            switch (w) {
-                inline else => |window_id| if (window_id.getConfig().mouse_events) {
-                    windowCallback(window_id)(.{ .mouse = .{
-                        .position = .{ .x = @intCast(event.event_x), .y = @intCast(event.event_y) },
-                        .kind = .move,
-                        .down = .{
-                            .left = event.state.button1,
-                            .right = event.state.button3,
-                            .middle = event.state.button2,
-                        },
-                    } });
-                },
-            }
-        },
-        .Expose => {
-            const event = try readEvent(source, .Expose);
-            const w = eventWindow(event.window) orelse return;
-            global.window_states[@backingInt(w)].created.damaged = true;
-        },
-        .MappingNotify => {
-            const send_event = source.sendEvent();
-            const event = try readEvent(source, .MappingNotify);
-            // only the server's says the keymap changed
-            if (send_event) return;
-            switch (event.request) {
-                .keyboard => if (support_key_events) {
-                    const conn = &global.conn.?;
-                    // The server sends replies and events in the order it
-                    // handles them, so a GetKeyboardMapping still pending was
-                    // handled after this change and its reply has the new map.
-                    if (conn.isSetupReplyPending(.keymap) or conn.keymap_sequence != null) return;
-                    if (!try conn.canWrite()) return;
-                    conn.keymap_sequence = writeGetKeyboardMapping(&conn.sink, conn.keycode_range) catch |e|
-                        return conn.teeWriteError(e);
-                },
-                // zin doesn't use these maps
-                .modifier, .pointer => {},
-                _ => {
-                    log.err("X11 MappingNotify has unknown request {}", .{@backingInt(event.request)});
-                    return error.X11UnexpectedMessage;
-                },
-            }
-        },
-        .UnmapNotify,
-        .MapNotify,
-        .ReparentNotify,
-        .GravityNotify,
-        .CirculateNotify,
-        // zin doesn't select these, they come from another client's SendEvent
-        // or from requests the app made itself
-        .EnterNotify,
-        .LeaveNotify,
-        .FocusIn,
-        .FocusOut,
-        .KeymapNotify,
-        .GraphicsExposure,
-        .NoExposure,
-        .VisibilityNotify,
-        .CreateNotify,
-        .MapRequest,
-        .ConfigureRequest,
-        .ResizeRequest,
-        .CirculateRequest,
-        .SelectionClear,
-        .SelectionRequest,
-        .SelectionNotify,
-        .ColormapNotify,
-        .ExtensionEvent,
-        => {
-            log.debug("ignoring X11 {f}", .{source.readFmtDropError()});
-            // ensures we still discard the rest of the message if logging is disabled
-            try source.discardRemaining();
-        },
-        .DestroyNotify => {
-            const send_event = source.sendEvent();
-            const event = try readEvent(source, .DestroyNotify);
-            // only the server's says the window is gone
-            if (send_event) return;
-            // from StructureNotify on another window, e.g. one the app selected itself
-            if (event.event != event.window) return;
-            // the app's own destroys are filtered out here, the window is destroyed already
-            const w = eventWindow(event.window) orelse return;
-            switch (w) {
-                inline else => |window_id| try onServerDestroyed(window_id),
-            }
-        },
-        .ClientMessage => {
-            const event = try readEvent(source, .ClientMessage);
-            const w = eventWindow(event.window) orelse return;
-            const protocol = std.mem.readInt(u32, event.data[0..4], builtin.cpu.arch.endian());
-            if (event.format == 32 and event.type == global.conn.?.state.ready.wm_protocols and protocol == @backingInt(global.conn.?.state.ready.wm_delete_window)) {
-                switch (w) {
-                    inline else => |window_id| windowCallback(window_id)(.close),
-                }
-            } else log.debug("ignoring X11 ClientMessage type={} format={}", .{ @backingInt(event.type), event.format });
-        },
-        .ConfigureNotify => {
-            const send_event = source.sendEvent();
-            const event = try readEvent(source, .ConfigureNotify);
-            // a window manager sends one when it moves the window (ICCCM
-            // 4.1.5) and zin only uses the size, which the server's has
-            if (send_event) return;
-            if (event.event != event.window) return;
-            const w = eventWindow(event.window) orelse return;
-            const created = &global.window_states[@backingInt(w)].created;
-            if (event.width == created.size.x and event.height == created.size.y) return;
-            created.size = .{ .x = event.width, .y = event.height };
-            if (created.presenter) |*presenter| {
-                if (!try global.conn.?.canWrite()) return;
-                presenter.resize(&global.conn.?.sink, event.width, event.height) catch |e| return global.conn.?.teeWriteError(e);
-                created.damaged = true;
-            }
-        },
-        .GenericEvent => {
-            const event = try source.read2(.GenericEvent);
-            onServerSequence(event.sequence);
-            const present_opcode_base = switch (global.conn.?.state) {
-                .setup => {
-                    log.err("GenericEvent ext_opcode={} type={} before the Present extension is known", .{ event.ext_opcode_base, event.type });
-                    try source.discardRemaining();
-                    return error.X11UnexpectedMessage;
-                },
-                .ready => |*ready| ready.present_opcode_base,
-            };
-            if (event.isPresentCompleteNotify(present_opcode_base)) {
-                const complete = try source.read3Full(.present_CompleteNotify);
-                const presenter = eventPresenter(complete.window) orelse return;
-                if (!try presenter.handleCompleteNotify(complete)) {
-                    log.err("Present CompleteNotify for window {} has an unexpected event id {}", .{ @backingInt(complete.window), complete.event_id });
-                    return error.X11UnexpectedMessage;
-                }
-            } else if (event.isPresentIdleNotify(present_opcode_base)) {
-                const idle = try source.read3Full(.present_IdleNotify);
-                const presenter = eventPresenter(idle.window) orelse return;
-                if (!try presenter.handleIdleNotify(idle)) {
-                    log.err("Present IdleNotify for window {} has an unexpected event id {}", .{ @backingInt(idle.window), idle.event_id });
-                    return error.X11UnexpectedMessage;
-                }
-            } else {
-                log.err("unexpected GenericEvent ext_opcode={} type={}", .{ event.ext_opcode_base, event.type });
-                try source.discardRemaining();
-            }
-        },
-        .PropertyNotify => {
-            const event = try readEvent(source, .PropertyNotify);
-            if (support_dpi_events) {
-                if (@backingInt(event.window) == @backingInt(global.i.screen.root) and event.atom == .RESOURCE_MANAGER) {
-                    // The server sends replies and events in the order it
-                    // handles them, so a GetProperty still pending was handled
-                    // after this change and its reply already has the new value.
-                    if (global.conn.?.isSetupReplyPending(.dpi) or global.conn.?.dpi_get_property_sequence != null) return;
-                    if (!try global.conn.?.canWrite()) return;
-                    global.conn.?.dpi_get_property_sequence = sendDpiGetProperty(&global.conn.?.sink) catch |e|
-                        return global.conn.?.teeWriteError(e);
-                    return;
-                }
-            }
-            log.debug("ignoring PropertyNotify: window={any} atom={any}", .{ event.window, event.atom });
-        },
-        // the core protocol doesn't define them and SendEvent can't send them
-        .UnknownCoreEvent => {
-            log.err("Unexpected X11 {f}", .{source.readFmtDropError()});
-            try source.discardRemaining();
-            return error.X11UnexpectedMessage;
-        },
-    }
-}
-
-fn eventPresenter(x11_window: x11.Window) ?*x11.Presenter {
-    const w = eventWindow(x11_window) orelse return null;
-    const created = &global.window_states[@backingInt(w)].created;
-    if (created.presenter) |*presenter| return presenter;
-    log.debug("ignoring Present event for window {t}, which has no presenter", .{w});
-    return null;
-}
-
-fn keyFromX11(direction: enum { up, down }, keycode: u8, mask: x11.KeyButtonMask, keysym: x11.charset.Combined) common.Key {
+pub fn keyFromX11(direction: enum { up, down }, keycode: u8, mask: x11.KeyButtonMask, keysym: x11.charset.Combined) common.Key {
     return .{
         .kind = switch (direction) {
             .up => .up,
@@ -2203,13 +1152,23 @@ pub const PolygonPoint = struct {
     }
 };
 
-pub fn Draw(window_id: common.WindowId) type {
+pub const DrawConfig = struct {
+    TextId: type,
+    window_size_events: bool,
+    dpi_events: bool,
+    dynamic_background: bool,
+    background: common.Rgb8,
+};
+
+pub fn Draw(config: DrawConfig) type {
     return struct {
+        conn: *Connection,
+        window_state: *WindowState,
         window: x11.Window,
         pixmap: x11.Pixmap,
-        text_id_check: *common.TextIdCheck(window_id.getConfig().TextId),
-        client_size: if (window_id.getConfig().window_size_events) common.XY(i32) else void,
-        background: if (window_id.getConfig().dynamic_background) common.Rgb8 else void,
+        text_id_check: *common.TextIdCheck(config.TextId),
+        client_size: if (config.window_size_events) common.XY(i32) else void,
+        background: if (config.dynamic_background) common.Rgb8 else void,
 
         const Self = @This();
 
@@ -2218,74 +1177,73 @@ pub fn Draw(window_id: common.WindowId) type {
         }
 
         pub fn getDpiScale(self: *const Self) common.XY(f32) {
-            _ = self;
-            if (!support_dpi_events) @compileError("cannot call getDpiScale without setting dpi_events to true");
-            const dpi_scale = global.conn.?.state.ready.dpi_scale;
+            if (!config.dpi_events) @compileError("cannot call getDpiScale without setting dpi_events to true");
+            const dpi_scale = self.conn.state.ready.dpi_scale;
             return .{ .x = dpi_scale.val, .y = dpi_scale.val };
         }
 
-        fn shouldDraw() bool {
-            switch (global.window_states[@backingInt(window_id)]) {
+        fn shouldDraw(self: *const Self) bool {
+            switch (self.window_state.*) {
                 .created => {},
                 .destroyed => @panic("drawing on a window the app destroyed"),
                 .not_created, .queued, .server_destroyed => @panic("drawing outside the window's draw callback"),
             }
-            return global.conn.?.status == .running;
+            return self.conn.status == .running;
         }
 
         pub fn clear(self: *const Self) void {
-            if (!shouldDraw()) return;
-            const rgb = if (comptime window_id.getConfig().dynamic_background)
+            if (!self.shouldDraw()) return;
+            const rgb = if (config.dynamic_background)
                 self.background
             else
-                window_id.getConfig().background;
+                config.background;
             const drawable = self.x11Drawable();
-            global.conn.?.sink.ChangeGc(gcFromWindow(self.window), .{
-                .foreground = global.conn.?.x11FromRgb(rgb),
-            }) catch |e| return global.conn.?.setWriteError(e);
-            global.conn.?.sink.PolyFillRectangle(
+            self.conn.sink.ChangeGc(self.conn.gcFromWindow(self.window), .{
+                .foreground = self.conn.x11FromRgb(rgb),
+            }) catch |e| return self.conn.setWriteError(e);
+            self.conn.sink.PolyFillRectangle(
                 drawable,
-                gcFromWindow(self.window),
+                self.conn.gcFromWindow(self.window),
                 .initAssume(&[_]x11.Rectangle{.{
                     .x = 0,
                     .y = 0,
                     .width = @intCast(self.client_size.x),
                     .height = @intCast(self.client_size.y),
                 }}),
-            ) catch |e| return global.conn.?.setWriteError(e);
+            ) catch |e| return self.conn.setWriteError(e);
         }
 
         pub fn rect(self: *const Self, r: common.Rect, rgb: common.Rgb8) void {
-            if (!shouldDraw()) return;
-            global.conn.?.sink.ChangeGc(gcFromWindow(self.window), .{
-                .foreground = global.conn.?.x11FromRgb(rgb),
-            }) catch |e| return global.conn.?.setWriteError(e);
-            global.conn.?.sink.PolyFillRectangle(
+            if (!self.shouldDraw()) return;
+            self.conn.sink.ChangeGc(self.conn.gcFromWindow(self.window), .{
+                .foreground = self.conn.x11FromRgb(rgb),
+            }) catch |e| return self.conn.setWriteError(e);
+            self.conn.sink.PolyFillRectangle(
                 self.x11Drawable(),
-                gcFromWindow(self.window),
+                self.conn.gcFromWindow(self.window),
                 .initAssume(&[_]x11.Rectangle{.{
                     .x = @intCast(r.left),
                     .y = @intCast(r.top),
                     .width = @intCast(r.right - r.left),
                     .height = @intCast(r.bottom - r.top),
                 }}),
-            ) catch |e| return global.conn.?.setWriteError(e);
+            ) catch |e| return self.conn.setWriteError(e);
         }
 
-        pub fn text(self: *const Self, id: window_id.getConfig().TextId, t: []const u8, x: i32, y: i32, rgb: common.Rgb8) void {
+        pub fn text(self: *const Self, id: config.TextId, t: []const u8, x: i32, y: i32, rgb: common.Rgb8) void {
             self.text_id_check.onText(id);
-            if (!shouldDraw()) return;
+            if (!self.shouldDraw()) return;
             const slice = x11.SliceWithMaxLen(u8, [*]const u8, 254){
                 .ptr = t.ptr,
                 .len = std.math.cast(u8, t.len) orelse std.debug.panic("TODO: handle text with {} bytes", .{t.len}),
             };
-            global.conn.?.sink.ChangeGc(gcFromWindow(self.window), .{
+            self.conn.sink.ChangeGc(self.conn.gcFromWindow(self.window), .{
                 .background = 0, // TODO: how do we declare this as transparent?
-                .foreground = global.conn.?.x11FromRgb(rgb),
-            }) catch |e| return global.conn.?.setWriteError(e);
-            global.conn.?.sink.PolyText8(
+                .foreground = self.conn.x11FromRgb(rgb),
+            }) catch |e| return self.conn.setWriteError(e);
+            self.conn.sink.PolyText8(
                 self.x11Drawable(),
-                gcFromWindow(self.window),
+                self.conn.gcFromWindow(self.window),
                 .{
                     .x = std.math.cast(i16, x) orelse std.debug.panic("TODO: what to do with x value of {}", .{x}),
                     .y = std.math.cast(i16, y) orelse std.debug.panic("TODO: what to do with y value of {}", .{y}),
@@ -2293,27 +1251,27 @@ pub fn Draw(window_id: common.WindowId) type {
                 &[_]x11.TextItem8{
                     .{ .text_element = .{ .delta = 0, .string = slice } },
                 },
-            ) catch |e| return global.conn.?.setWriteError(e);
+            ) catch |e| return self.conn.setWriteError(e);
         }
 
         pub fn polygon(self: *const Self, points: []const PolygonPoint, rgb: common.Rgb8) void {
-            if (!shouldDraw()) return;
+            if (!self.shouldDraw()) return;
             if (points.len <= 1) return;
-            global.conn.?.sink.ChangeGc(gcFromWindow(self.window), .{
-                .foreground = global.conn.?.x11FromRgb(rgb),
-            }) catch |e| return global.conn.?.setWriteError(e);
+            self.conn.sink.ChangeGc(self.conn.gcFromWindow(self.window), .{
+                .foreground = self.conn.x11FromRgb(rgb),
+            }) catch |e| return self.conn.setWriteError(e);
             var point_sink: x11.PolyPointSink = .{
                 .kind = .{ .fill = .non_convex },
                 .coordinate_mode = .origin,
                 .drawable = self.x11Drawable(),
-                .gc = gcFromWindow(self.window),
+                .gc = self.conn.gcFromWindow(self.window),
             };
-            defer point_sink.endSetMsgSize(global.conn.?.sink.writer);
+            defer point_sink.endSetMsgSize(self.conn.sink.writer);
             for (points) |p| {
                 point_sink.write(
-                    &global.conn.?.sink,
+                    &self.conn.sink,
                     p.x_point,
-                ) catch |e| return global.conn.?.setWriteError(e);
+                ) catch |e| return self.conn.setWriteError(e);
             }
         }
     };
