@@ -1,33 +1,44 @@
 const zin_template = @This();
 const builtin = @import("builtin");
 const std = @import("std");
-const win32 = @import("win32.zig");
-const x11 = @import("x11.zig");
 const common = @import("common.zig");
 
-pub const ConfigureOptions = struct {
-    /// Called for a reply to a request the app sent itself. It reads the
-    /// reply through x11Source(), and its ReadFailed and EndOfStream must
-    /// come from that.
-    x11_on_unhandled_reply: ?*const common.X11UnhandledReplyFn = null,
-};
+pub const ConfigureOptions = common.ConfigureOptions;
 
 pub fn configure(comptime options: ConfigureOptions) type {
     return struct {
         pub const platform_kind = common.platform_kind;
-        pub const platform = common.platform;
+        pub const platform = switch (common.platform_kind) {
+            .x11 => @import("x11_template.zig").configure(options),
+            .win32 => @import("win32_template.zig").configure(options),
+            .macos => @import("macos_template.zig").configure(options),
+        };
         pub const X11VisualType = common.X11VisualType;
         pub const Config = zin_template.Config;
         pub const config = common.config;
         pub const L = zin_template.L;
-        pub const panic = zin_template.panic;
-        pub const Connection = zin_template.Connection;
-        pub const window = zin_template.window;
-        pub const processInit = zin_template.processInit;
-        pub const threadInit = zin_template.threadInit;
-        pub const threadDeinit = zin_template.threadDeinit;
-        pub const X11ConnectError = zin_template.X11ConnectError;
-        pub const x11Disconnect = zin_template.x11Disconnect;
+        pub const panic = platform.panic;
+        pub const Connection = if (common.platform_kind == .x11) platform.Connection else struct {
+            pub fn deinit(self: Connection, allocator: std.mem.Allocator) void {
+                _ = self;
+                _ = allocator;
+            }
+        };
+        pub const window = platform.window;
+        pub const processInit = platform.processInit;
+        pub const threadInit = platform.threadInit;
+        pub const threadDeinit = platform.threadDeinit;
+        pub const X11ConnectError = if (common.platform_kind == .x11) platform.ConnectError else struct {
+            pub fn format(err: X11ConnectError, writer: *std.Io.Writer) error{WriteFailed}!void {
+                _ = err;
+                _ = writer;
+                unreachable;
+            }
+        };
+        pub const x11Disconnect = if (common.platform_kind == .x11) platform.disconnect else disconnectNoOp;
+        fn disconnectNoOp(thread: common.ThreadId) void {
+            platform.enforceThread(thread);
+        }
         pub const UnicodeKeyboardState = zin_template.UnicodeKeyboardState;
         pub const Key = common.Key;
         pub const XY = common.XY;
@@ -43,11 +54,11 @@ pub fn configure(comptime options: ConfigureOptions) type {
         pub const LPARAM = common.LPARAM;
         pub const LRESULT = common.LRESULT;
         pub const CreateWindowOptions = common.CreateWindowOptions;
-        pub const mainLoop = zin_template.mainLoop;
-        pub const quitMainLoop = zin_template.quitMainLoop;
+        pub const mainLoop = platform.mainLoop;
+        pub const quitMainLoop = platform.quitMainLoop;
         pub const text = zin_template.text;
         pub const scale = common.scale;
-        pub const PolygonPoint = zin_template.PolygonPoint;
+        pub const PolygonPoint = platform.PolygonPoint;
         pub const fmtEnum = zin_template.fmtEnum;
 
         pub const default_conn_write_size = 3000;
@@ -63,11 +74,11 @@ pub fn configure(comptime options: ConfigureOptions) type {
             environ: std.process.Environ,
             write_buffer: []u8,
             read_buffer: []u8,
-            err: *zin_template.X11ConnectError,
+            err: *X11ConnectError,
             connect_options: common.X11ConnectOptions,
         ) error{X11Connect}!void {
             switch (common.platform_kind) {
-                .x11 => try x11.connect(
+                .x11 => try platform.connect(
                     thread,
                     options.x11_on_unhandled_reply,
                     io,
@@ -77,7 +88,7 @@ pub fn configure(comptime options: ConfigureOptions) type {
                     err,
                     connect_options,
                 ),
-                .win32, .macos => common.platform.enforceThread(thread),
+                .win32, .macos => platform.enforceThread(thread),
             }
         }
     };
@@ -85,52 +96,6 @@ pub fn configure(comptime options: ConfigureOptions) type {
 
 const Config = @import("Config.zig");
 const L = std.unicode.utf8ToUtf16LeStringLiteral;
-
-const panic = common.platform.panic;
-
-const Connection = if (common.platform_kind == .x11) x11.Connection else struct {
-    pub fn deinit(self: Connection, allocator: std.mem.Allocator) void {
-        _ = self;
-        _ = allocator;
-    }
-};
-
-const window = common.platform.window;
-
-const DpiAwarenessError = error{
-    NoDpiAwareness,
-    OnlySystemDpiAwareness,
-};
-
-// one-time process initialization
-const processInit = common.platform.processInit;
-const ThreadInitError = common.platform.ThreadInitError;
-const threadInit = common.platform.threadInit;
-const threadDeinit = common.platform.threadDeinit;
-
-/// For Windows, enforces that the executable is DPI-aware.  This is supposed
-/// to be configured via a manifets file embedded inside the executable so rather
-/// than provide a function that enables it, instead we provide a function that
-/// will enforce that it's been properly configured.
-fn enforceDpiAware() DpiAwarenessError!void {
-    if (builtin.os.tag == .windows) try win32.enforceDpiAware();
-}
-
-const X11ConnectError = if (common.platform_kind == .x11) x11.ConnectError else struct {
-    pub fn format(err: X11ConnectError, writer: *std.Io.Writer) error{WriteFailed}!void {
-        _ = err;
-        _ = writer;
-        unreachable;
-    }
-};
-const x11Disconnect = if (common.platform_kind == .x11) x11.disconnect else disconnectNoOp;
-fn disconnectNoOp(thread: common.ThreadId) void {
-    common.platform.enforceThread(thread);
-}
-
-const ConnectionPtr = if (common.platform_kind == .x11) *Connection else void;
-
-const WindowClass = common.platform.WindowClass;
 
 const UnicodeKeyboardState = struct {
     array: switch (common.platform_kind) {
@@ -159,13 +124,6 @@ const UnicodeKeyboardState = struct {
         };
     }
 };
-const mainLoop = common.platform.mainLoop;
-const quitMainLoop = common.platform.quitMainLoop;
-
-const clear = common.platform.clear;
-const text = common.platform.text;
-
-const PolygonPoint = common.platform.PolygonPoint;
 
 /// Helper for managing mouse targets and button states
 fn MouseState(comptime MouseTarget: type, comptime opt: struct {

@@ -40,6 +40,13 @@ pub const X11ConnectOptions = struct {
     },
 };
 
+pub const ConfigureOptions = struct {
+    /// Called for a reply to a request the app sent itself. It reads the
+    /// reply through x11Source(), and its ReadFailed and EndOfStream must
+    /// come from that.
+    x11_on_unhandled_reply: ?*const X11UnhandledReplyFn = null,
+};
+
 pub const config = if (@hasDecl(root, "zin_config")) root.zin_config else .{};
 pub const ThreadId = config.ThreadId;
 pub const WindowId = config.WindowId;
