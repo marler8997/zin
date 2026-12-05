@@ -80,7 +80,6 @@ pub fn configure(comptime options: ConfigureOptions) type {
             switch (common.platform_kind) {
                 .x11 => try platform.connect(
                     thread,
-                    options.x11_on_unhandled_reply,
                     io,
                     environ,
                     write_buffer,
