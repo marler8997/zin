@@ -83,56 +83,56 @@ pub fn configure(comptime options: ConfigureOptions) type {
     };
 }
 
-pub const Config = @import("Config.zig");
-pub const L = std.unicode.utf8ToUtf16LeStringLiteral;
+const Config = @import("Config.zig");
+const L = std.unicode.utf8ToUtf16LeStringLiteral;
 
-pub const panic = common.platform.panic;
+const panic = common.platform.panic;
 
-pub const Connection = if (common.platform_kind == .x11) x11.Connection else struct {
+const Connection = if (common.platform_kind == .x11) x11.Connection else struct {
     pub fn deinit(self: Connection, allocator: std.mem.Allocator) void {
         _ = self;
         _ = allocator;
     }
 };
 
-pub const window = common.platform.window;
+const window = common.platform.window;
 
-pub const DpiAwarenessError = error{
+const DpiAwarenessError = error{
     NoDpiAwareness,
     OnlySystemDpiAwareness,
 };
 
 // one-time process initialization
-pub const processInit = common.platform.processInit;
-pub const ThreadInitError = common.platform.ThreadInitError;
-pub const threadInit = common.platform.threadInit;
-pub const threadDeinit = common.platform.threadDeinit;
+const processInit = common.platform.processInit;
+const ThreadInitError = common.platform.ThreadInitError;
+const threadInit = common.platform.threadInit;
+const threadDeinit = common.platform.threadDeinit;
 
 /// For Windows, enforces that the executable is DPI-aware.  This is supposed
 /// to be configured via a manifets file embedded inside the executable so rather
 /// than provide a function that enables it, instead we provide a function that
 /// will enforce that it's been properly configured.
-pub fn enforceDpiAware() DpiAwarenessError!void {
+fn enforceDpiAware() DpiAwarenessError!void {
     if (builtin.os.tag == .windows) try win32.enforceDpiAware();
 }
 
-pub const X11ConnectError = if (common.platform_kind == .x11) x11.ConnectError else struct {
+const X11ConnectError = if (common.platform_kind == .x11) x11.ConnectError else struct {
     pub fn format(err: X11ConnectError, writer: *std.Io.Writer) error{WriteFailed}!void {
         _ = err;
         _ = writer;
         unreachable;
     }
 };
-pub const x11Disconnect = if (common.platform_kind == .x11) x11.disconnect else disconnectNoOp;
+const x11Disconnect = if (common.platform_kind == .x11) x11.disconnect else disconnectNoOp;
 fn disconnectNoOp(thread: common.ThreadId) void {
     common.platform.enforceThread(thread);
 }
 
-pub const ConnectionPtr = if (common.platform_kind == .x11) *Connection else void;
+const ConnectionPtr = if (common.platform_kind == .x11) *Connection else void;
 
-pub const WindowClass = common.platform.WindowClass;
+const WindowClass = common.platform.WindowClass;
 
-pub const UnicodeKeyboardState = struct {
+const UnicodeKeyboardState = struct {
     array: switch (common.platform_kind) {
         .win32 => [256]u8,
         .x11, .macos => void,
@@ -159,16 +159,16 @@ pub const UnicodeKeyboardState = struct {
         };
     }
 };
-pub const mainLoop = common.platform.mainLoop;
-pub const quitMainLoop = common.platform.quitMainLoop;
+const mainLoop = common.platform.mainLoop;
+const quitMainLoop = common.platform.quitMainLoop;
 
-pub const clear = common.platform.clear;
-pub const text = common.platform.text;
+const clear = common.platform.clear;
+const text = common.platform.text;
 
-pub const PolygonPoint = common.platform.PolygonPoint;
+const PolygonPoint = common.platform.PolygonPoint;
 
 /// Helper for managing mouse targets and button states
-pub fn MouseState(comptime MouseTarget: type, comptime opt: struct {
+fn MouseState(comptime MouseTarget: type, comptime opt: struct {
     left: bool,
     right: bool,
     middle: bool,
@@ -222,10 +222,10 @@ pub fn MouseState(comptime MouseTarget: type, comptime opt: struct {
 
 /// returns a formatter that will print the enum value name if it exists,
 /// otherwise, it prints a question mark followed by the value, i.e. ?(123)
-pub fn fmtEnum(enum_value: anytype) FmtEnum(@TypeOf(enum_value)) {
+fn fmtEnum(enum_value: anytype) FmtEnum(@TypeOf(enum_value)) {
     return .{ .value = enum_value };
 }
-pub fn FmtEnum(comptime T: type) type {
+fn FmtEnum(comptime T: type) type {
     return struct {
         value: T,
 
