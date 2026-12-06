@@ -692,8 +692,9 @@ fn timerCount(comptime TimerId: type) usize {
     };
 }
 
-/// The app has the window while it's queued, created or server_destroyed.
-/// The server only has it while it's created.
+/// The app has the window while it's queued, create_sent, server_created or
+/// server_destroyed. The server has it while it's server_created, and maybe
+/// while it's create_sent.
 ///
 /// A window the app destroys stays destroyed until the app disconnects:
 /// events for it can still be in flight, and its X11 ids are never reused.
@@ -704,7 +705,11 @@ fn timerCount(comptime TimerId: type) usize {
 pub const WindowState = union(enum) {
     not_created,
     queued: QueuedWindow,
-    created: CreatedWindow,
+    /// zin sent CreateWindow and waits for the PropertyNotify of the
+    /// WM_PROTOCOLS it sets, which says the server created the window. The
+    /// app gets `.created` then. It holds the size zin created it with.
+    create_sent: common.XY(i32),
+    server_created: CreatedWindow,
     /// something else destroyed it and the app doesn't have destroyed_events
     server_destroyed,
     destroyed,
@@ -713,14 +718,13 @@ const QueuedWindow = struct {
     size: common.WindowSizeInit,
     pos: ?common.XY(i32),
     platform: CreateWindowOptions,
-    damaged: bool = false,
     create_order: u32,
     show_order: ?u32 = null,
     foreground_order: ?u32 = null,
 };
 const CreatedWindow = struct {
     size: common.XY(i32),
-    damaged: bool,
+    damaged: bool = false,
     presenter: ?x11.Presenter = null,
 };
 
@@ -852,6 +856,8 @@ pub fn createWindow(
             // MapNotify, ReparentNotify and UnmapNotify, zin needs DestroyNotify
             // and ConfigureNotify for every window
             .StructureNotify = 1,
+            // the PropertyNotify for WM_PROTOCOLS says the server created the window
+            .PropertyChange = 1,
         },
         .dont_propagate = opt.dont_propagate,
         .colormap = opt.colormap,
@@ -1179,9 +1185,9 @@ pub fn Draw(config: DrawConfig) type {
 
         fn shouldDraw(self: *const Self) bool {
             switch (self.window_state.*) {
-                .created => {},
+                .server_created => {},
                 .destroyed => @panic("drawing on a window the app destroyed"),
-                .not_created, .queued, .server_destroyed => @panic("drawing outside the window's draw callback"),
+                .not_created, .queued, .create_sent, .server_destroyed => @panic("drawing outside the window's draw callback"),
             }
             return self.conn.status == .running;
         }

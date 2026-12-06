@@ -492,6 +492,14 @@ const FakeServer = struct {
     fn destroyNotifyFrom(server: *FakeServer, sequence: u16, from: u32, window: u32) void {
         server.event(17, sequence, &.{ .{ .offset = 4, .value = .{ .u32 = from } }, .{ .offset = 8, .value = .{ .u32 = window } } });
     }
+    /// The one the server sends for the WM_PROTOCOLS zin sets on a window it
+    /// creates, which tells zin the window exists.
+    fn propertyNotifyWmProtocols(server: *FakeServer, sequence: u16, window: u32) void {
+        server.event(28, sequence, &.{
+            .{ .offset = 4, .value = .{ .u32 = window } },
+            .{ .offset = 8, .value = .{ .u32 = atom_wm_protocols } },
+        });
+    }
     fn propertyNotifyResourceManager(server: *FakeServer, sequence: u16) void {
         server.event(28, sequence, &.{
             .{ .offset = 4, .value = .{ .u32 = root_window } },
@@ -739,13 +747,16 @@ fn createAndExpect(server: *FakeServer, window_id: WindowId) Request {
     switch (window_id) {
         inline else => |w| zin.window(w).create(default_create) catch @panic("create failed"),
     }
-    // once setup is done, create calls .created before it returns
+    // .created waits for the server to say the window exists
+    std.debug.assert(callback_log.len == log_len);
+    clientFlush();
+    const requests = server.expectRequests(&.{ Opcode.CreateWindow, Opcode.ChangeProperty, Opcode.CreateGC });
+    server.propertyNotifyWmProtocols(requests[1].sequence, windowXid(window_id));
+    clientHandle(1);
     switch (window_id) {
         .a => std.debug.assert(callback_log.len == log_len + 1 and callback_log.entries[log_len] == .created),
         .b => std.debug.assert(callback_log.len == log_len),
     }
-    clientFlush();
-    const requests = server.expectRequests(&.{ Opcode.CreateWindow, Opcode.ChangeProperty, Opcode.CreateGC });
     return requests[0];
 }
 
@@ -785,14 +796,17 @@ fn testSetupIsPipelined() void {
     callback_log.clear();
     server.replySetup(&setup_requests, .{ .resources = .{ .dpi = 192 } });
     clientHandle(5);
-    // after every queued request
-    callback_log.expect(&.{.{ .created = .a }});
+    callback_log.expect(&.{});
     clientFlush();
     const requests = server.expectRequests(&.{
         Opcode.CreateWindow,    Opcode.ChangeProperty, Opcode.CreateGC, Opcode.MapWindow,
         Opcode.CreateWindow,    Opcode.ChangeProperty, Opcode.CreateGC, Opcode.MapWindow,
         Opcode.ConfigureWindow,
     });
+    server.propertyNotifyWmProtocols(requests[1].sequence, windowXid(.a));
+    server.propertyNotifyWmProtocols(requests[5].sequence, windowXid(.b));
+    clientHandle(2);
+    callback_log.expect(&.{.{ .created = .a }});
     expectEq(u32, requests[0].int(u32, 4), windowXid(.a));
     expectEq(u16, requests[0].int(u16, 16), 600);
     expectEq(u16, requests[0].int(u16, 18), 400);
@@ -1037,6 +1051,8 @@ fn testRecreateAfterExternalDestroy() void {
 
     // the old window's MapWindow failed after the new window was created
     server.xerror(3, map.sequence, a, Opcode.MapWindow); // BadWindow
+    clientHandle(1);
+    server.propertyNotifyWmProtocols(requests[2].sequence, a);
     clientHandle(1);
     callback_log.clear();
     server.keyPress(requests[4].sequence, a);
@@ -1548,6 +1564,32 @@ fn testUnselectedEventsAreIgnored() void {
     disconnect(&server);
 }
 
+/// The server sends the PropertyNotify for the WM_PROTOCOLS zin sets on a
+/// new window before any other event for it, and only once.
+fn testCreatedPropertyNotifyOutOfOrder() void {
+    var server: FakeServer = undefined;
+    connectReady(&server, .{});
+    callback_log.clear();
+    zin.window(.a).create(default_create) catch unreachable;
+    clientFlush();
+    const requests = server.expectRequests(&.{ Opcode.CreateWindow, Opcode.ChangeProperty, Opcode.CreateGC });
+
+    server.keyPress(requests[2].sequence, windowXid(.a));
+    const kind = zin.platform.x11Connection().source.readKind() catch |err| std.debug.panic("readKind failed with {t}", .{err});
+    expectError(error.X11UnexpectedMessage, zin.platform.x11HandleMessage(&zin.platform.x11Connection().source, kind));
+    callback_log.expect(&.{});
+
+    server.propertyNotifyWmProtocols(requests[2].sequence, windowXid(.a));
+    clientHandle(1);
+    callback_log.expect(&.{.{ .created = .a }});
+
+    server.propertyNotifyWmProtocols(requests[2].sequence, windowXid(.a));
+    const kind2 = zin.platform.x11Connection().source.readKind() catch |err| std.debug.panic("readKind failed with {t}", .{err});
+    expectError(error.X11UnexpectedMessage, zin.platform.x11HandleMessage(&zin.platform.x11Connection().source, kind2));
+    zin.window(.a).destroy();
+    disconnect(&server);
+}
+
 /// zigx closes the stream when the server refuses the connection, zin
 /// mustn't close it again.
 fn testConnectRefused() void {
@@ -1972,8 +2014,9 @@ fn runPanicCase(name: []const u8) void {
             clientFlush();
             const requests = server.expectRequests(&.{ Opcode.FreeGC, Opcode.CreateWindow, Opcode.ChangeProperty, Opcode.CreateGC });
             const mark = requests[0].sequence;
-            server.keyPress(requests[1].sequence, windowXid(.a));
-            clientHandle(1);
+            server.propertyNotifyWmProtocols(requests[2].sequence, windowXid(.a));
+            server.keyPress(requests[2].sequence, windowXid(.a));
+            clientHandle(2);
             padTo(&server, mark +% 5);
             server.xerror(3, mark -% 2, windowXid(.a), Opcode.MapWindow); // BadWindow
             clientHandle(1);
@@ -2071,6 +2114,7 @@ pub fn main(init: std.process.Init.Minimal) void {
         .{ "app destroy is reported", testAppDestroyIsReported, .{} },
         .{ "events for unknown windows are ignored", testEventsForUnknownWindowsAreIgnored, .{} },
         .{ "unselected events are ignored", testUnselectedEventsAreIgnored, .{} },
+        .{ "created PropertyNotify out of order", testCreatedPropertyNotifyOutOfOrder, .{} },
         .{ "connect refused", testConnectRefused, .{} },
         .{ "connection closed", testConnectionClosed, .{} },
         .{ "setup errors", testSetupErrors, .{} },

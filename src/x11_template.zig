@@ -148,7 +148,7 @@ pub fn configure(comptime options: ConfigureOptions) type {
             var ops: [window_count * 3]Op = undefined;
             var op_count: usize = 0;
             for (&global.window_states, 0..) |*state, index| switch (state.*) {
-                .not_created, .created, .server_destroyed, .destroyed => {},
+                .not_created, .create_sent, .server_created, .server_destroyed, .destroyed => {},
                 .queued => |*queued| {
                     const window_id: options.WindowId = @fromBackingInt(@intCast(index));
                     ops[op_count] = .{ .order = queued.create_order, .window_id = window_id, .kind = .create };
@@ -164,29 +164,16 @@ pub fn configure(comptime options: ConfigureOptions) type {
                 },
             };
             std.sort.insertion(Op, ops[0..op_count], {}, Op.lessThan);
-            var replayed: [window_count]bool = @splat(false);
-            for (ops[0..op_count]) |op| replayed[@backingInt(op.window_id)] = true;
             for (ops[0..op_count]) |op| switch (op.window_id) {
                 inline else => |window_id| switch (op.kind) {
                     .create => {
                         const queued = global.window_states[@backingInt(window_id)].queued;
-                        try window(window_id).writeCreate(queued.size, queued.pos, &queued.platform, queued.damaged);
+                        try window(window_id).writeCreate(queued.size, queued.pos, &queued.platform);
                     },
                     .show => try window(window_id).handle().writeMap(),
                     .foreground => try window(window_id).handle().writeRaise(),
                 },
             };
-            // after every queued request is written, the app can call back into zin
-            inline for (comptime std.meta.tags(options.WindowId)) |window_id| {
-                if (comptime window_id.getConfig().window_size_events) {
-                    if (replayed[@backingInt(window_id)]) switch (global.window_states[@backingInt(window_id)]) {
-                        .created => windowCallback(window_id)(.created),
-                        // the app destroyed it in an earlier window's .created
-                        .destroyed => {},
-                        .not_created, .queued, .server_destroyed => unreachable,
-                    };
-                }
-            }
         }
 
         /// Waits for the replies to the requests connect sent, and sends the
@@ -218,7 +205,7 @@ pub fn configure(comptime options: ConfigureOptions) type {
             std.debug.assert(global.conn != null);
             for (global.window_states, 0..) |state, index| switch (state) {
                 .not_created, .destroyed => {},
-                .queued, .created, .server_destroyed => std.debug.panic(
+                .queued, .create_sent, .server_created, .server_destroyed => std.debug.panic(
                     "disconnect called while window {t} exists",
                     .{@as(options.WindowId, @fromBackingInt(@intCast(index)))},
                 ),
@@ -262,13 +249,36 @@ pub fn configure(comptime options: ConfigureOptions) type {
             return global.next_queue_order;
         }
 
-        fn eventWindow(x11_window: x11.Window) ?options.WindowId {
+        fn onServerCreated(comptime window_id: options.WindowId) error{X11UnexpectedMessage}!void {
+            const state = &global.window_states[@backingInt(window_id)];
+            switch (state.*) {
+                .create_sent => |size| state.* = .{ .server_created = .{ .size = size } },
+                .server_created => {
+                    log.err("the WM_PROTOCOLS of window {t} changed after zin set it", .{window_id});
+                    return error.X11UnexpectedMessage;
+                },
+                // in flight when the app destroyed it
+                .destroyed => return,
+                // nothing else can create a window with zin's ids, and the server
+                // sends nothing for a window after its DestroyNotify
+                .not_created, .queued, .server_destroyed => return,
+            }
+            if (comptime window_id.getConfig().window_size_events) windowCallback(window_id)(.created);
+        }
+
+        fn eventWindow(x11_window: x11.Window) error{X11UnexpectedMessage}!?options.WindowId {
             const window_index = global.conn.?.windowFromX11Id(x11_window) orelse {
                 log.debug("ignoring X11 event for window {} zin did not create", .{@backingInt(x11_window)});
                 return null;
             };
             return switch (global.window_states[window_index]) {
-                .created => @fromBackingInt(@intCast(window_index)),
+                .server_created => @fromBackingInt(@intCast(window_index)),
+                // the server sends the PropertyNotify that ends it before
+                // anything else for the window
+                .create_sent => {
+                    log.err("X11 event for window {d} before the server created it", .{window_index});
+                    return error.X11UnexpectedMessage;
+                },
                 // events still in flight when the app destroyed it
                 .destroyed => null,
                 // nothing else can create a window with zin's ids, and the server
@@ -289,7 +299,7 @@ pub fn configure(comptime options: ConfigureOptions) type {
 
         /// Something other than the app destroyed the window.
         fn onServerDestroyed(comptime window_id: options.WindowId) error{WriteFailed}!void {
-            const created = global.window_states[@backingInt(window_id)].created;
+            const created = global.window_states[@backingInt(window_id)].server_created;
             // the pixmaps may never have been created, so their frees can fail too
             try freeWindowResources(window_id, created.presenter != null);
             global.race_errors_through[@backingInt(window_id)] = global.conn.?.sink.sequence;
@@ -381,7 +391,7 @@ pub fn configure(comptime options: ConfigureOptions) type {
                     std.debug.assert(global.callbacks[@backingInt(window_id)] != null);
                     switch (state().*) {
                         .not_created, .destroyed => {},
-                        .queued, .created, .server_destroyed => @panic("unregisterClass called while its window exists"),
+                        .queued, .create_sent, .server_created, .server_destroyed => @panic("unregisterClass called while its window exists"),
                     }
                     global.callbacks[@backingInt(window_id)] = null;
                 }
@@ -395,7 +405,7 @@ pub fn configure(comptime options: ConfigureOptions) type {
                     switch (state().*) {
                         .not_created => @panic(api ++ " called on a window that's not created"),
                         .destroyed => @panic(api ++ " called on a window that was destroyed"),
-                        .queued, .created, .server_destroyed => {},
+                        .queued, .create_sent, .server_created, .server_destroyed => {},
                     }
                 }
                 pub fn create(opt: common.CreateWindowOptions) common.CreateWindowError!void {
@@ -403,11 +413,11 @@ pub fn configure(comptime options: ConfigureOptions) type {
                     if (global.callbacks[@backingInt(window_id)] == null) @panic("create called before registerClass");
                     switch (state().*) {
                         .not_created => {},
-                        .queued, .created, .server_destroyed => @panic("create called on a window that's already created"),
+                        .queued, .create_sent, .server_created, .server_destroyed => @panic("create called on a window that's already created"),
                         .destroyed => @panic("create called on a window the app destroyed, hide windows to show them again"),
                     }
                     _ = try global.conn.?.canWrite();
-                    // the window's size depends on the DPI, .created comes once zin knows it
+                    // the window's size depends on the DPI, which zin knows once setup is done
                     if (global.conn.?.state != .ready) {
                         state().* = .{ .queued = .{
                             .size = opt.size,
@@ -417,14 +427,12 @@ pub fn configure(comptime options: ConfigureOptions) type {
                         } };
                         return;
                     }
-                    try writeCreate(opt.size, opt.pos, &opt.platform, false);
-                    if (comptime window_id.getConfig().window_size_events) windowCallback(window_id)(.created);
+                    try writeCreate(opt.size, opt.pos, &opt.platform);
                 }
                 fn writeCreate(
                     size_init: common.WindowSizeInit,
                     pos: ?common.XY(i32),
                     x11_options: *const platform.CreateWindowOptions,
-                    damaged: bool,
                 ) error{WriteFailed}!void {
                     const bg = global.conn.?.x11FromRgb(config.background);
                     const size = platform.windowPixelSizeFromInit(size_init, global.conn.?.state.ready.dpi_scale);
@@ -438,7 +446,7 @@ pub fn configure(comptime options: ConfigureOptions) type {
                         global.conn.?.windowXid(@backingInt(window_id)),
                         x11_options,
                     );
-                    state().* = .{ .created = .{ .size = size, .damaged = damaged } };
+                    state().* = .{ .create_sent = size };
                     if (comptime window_id.getConfig().window_size_events) windowCustomState(window_id).client_size = size;
                 }
                 /// The window can't be created again, hide it instead to show it
@@ -450,23 +458,26 @@ pub fn configure(comptime options: ConfigureOptions) type {
                         .queued => {},
                         // the app's own requests on it up to now are races
                         .server_destroyed => global.race_errors_through[@backingInt(window_id)] = global.conn.?.sink.sequence,
-                        .created => |created| {
-                            // status has it, mainLoop returns it
-                            freeWindowResources(window_id, created.presenter != null) catch |err| switch (err) {
-                                error.WriteFailed => {},
-                            };
-                            if (global.conn.?.status == .running) {
-                                global.conn.?.sink.DestroyWindow(
-                                    global.conn.?.windowXid(@backingInt(window_id)),
-                                ) catch |e| global.conn.?.setWriteError(e);
-                            }
-                            // requests sent before the server gets the DestroyWindow can fail
-                            global.race_errors_through[@backingInt(window_id)] = global.conn.?.sink.sequence;
-                        },
+                        // only drawing makes the presenter
+                        .create_sent => writeDestroy(false),
+                        .server_created => |created| writeDestroy(created.presenter != null),
                     }
                     state().* = .destroyed;
                     windowCustomState(window_id).onDestroyed();
                     if (comptime window_id.getConfig().destroyed_events) windowCallback(window_id)(.{ .destroyed = .app });
+                }
+                fn writeDestroy(has_presenter: bool) void {
+                    // status has it, mainLoop returns it
+                    freeWindowResources(window_id, has_presenter) catch |err| switch (err) {
+                        error.WriteFailed => {},
+                    };
+                    if (global.conn.?.status == .running) {
+                        global.conn.?.sink.DestroyWindow(
+                            global.conn.?.windowXid(@backingInt(window_id)),
+                        ) catch |e| global.conn.?.setWriteError(e);
+                    }
+                    // requests sent before the server gets the DestroyWindow can fail
+                    global.race_errors_through[@backingInt(window_id)] = global.conn.?.sink.sequence;
                 }
                 pub fn getClientSize() common.XY(i32) {
                     if (!window_id.getConfig().window_size_events) @compileError("getClientSize disabled because window_size_events is false");
@@ -474,7 +485,8 @@ pub fn configure(comptime options: ConfigureOptions) type {
                     switch (state().*) {
                         .not_created, .destroyed => unreachable,
                         .queued => @panic("getClientSize called before the window's .created callback"),
-                        .created, .server_destroyed => {},
+                        .create_sent => @panic("getClientSize called before the window's .created callback"),
+                        .server_created, .server_destroyed => {},
                     }
                     return windowCustomState(window_id).client_size;
                 }
@@ -487,7 +499,7 @@ pub fn configure(comptime options: ConfigureOptions) type {
                             queued.show_order = nextQueueOrder();
                         },
                         // status has it, mainLoop returns it
-                        .created => handle().writeMap() catch |err| switch (err) {
+                        .create_sent, .server_created => handle().writeMap() catch |err| switch (err) {
                             error.WriteFailed => {},
                         },
                         .server_destroyed => {},
@@ -500,7 +512,7 @@ pub fn configure(comptime options: ConfigureOptions) type {
                         .not_created, .destroyed => unreachable,
                         .queued => |*queued| queued.show_order = null,
                         // status has it, mainLoop returns it
-                        .created => handle().writeUnmap() catch |err| switch (err) {
+                        .create_sent, .server_created => handle().writeUnmap() catch |err| switch (err) {
                             error.WriteFailed => {},
                         },
                         .server_destroyed => {},
@@ -515,7 +527,7 @@ pub fn configure(comptime options: ConfigureOptions) type {
                         .not_created, .destroyed => unreachable,
                         .queued => |*queued| queued.foreground_order = nextQueueOrder(),
                         // status has it, mainLoop returns it
-                        .created => handle().writeRaise() catch |err| switch (err) {
+                        .create_sent, .server_created => handle().writeRaise() catch |err| switch (err) {
                             error.WriteFailed => {},
                         },
                         .server_destroyed => {},
@@ -526,8 +538,9 @@ pub fn configure(comptime options: ConfigureOptions) type {
                     panicIfAppDoesntHave("invalidate");
                     switch (state().*) {
                         .not_created, .destroyed => unreachable,
-                        .queued => |*queued| queued.damaged = true,
-                        .created => |*created| created.damaged = true,
+                        // the server sends an Expose when it maps the window
+                        .queued, .create_sent => {},
+                        .server_created => |*created| created.damaged = true,
                         .server_destroyed => {},
                     }
                 }
@@ -548,7 +561,7 @@ pub fn configure(comptime options: ConfigureOptions) type {
 
         fn drawWindow(comptime window_id: options.WindowId) error{WriteFailed}!enum { rendered, not_ready } {
             if (!try global.conn.?.canWrite()) return .not_ready;
-            const created = &global.window_states[@backingInt(window_id)].created;
+            const created = &global.window_states[@backingInt(window_id)].server_created;
             const config = window_id.getConfig();
             const xid = global.conn.?.windowXid(@backingInt(window_id));
 
@@ -580,11 +593,11 @@ pub fn configure(comptime options: ConfigureOptions) type {
             if (!try global.conn.?.canWrite()) return .rendered;
 
             switch (global.window_states[@backingInt(window_id)]) {
-                .created => |*still_created| still_created.presenter.?.endFrame(&global.conn.?.sink) catch |e|
+                .server_created => |*still_created| still_created.presenter.?.endFrame(&global.conn.?.sink) catch |e|
                     return global.conn.?.teeWriteError(e),
                 // the app destroyed it while drawing
                 .destroyed => {},
-                .not_created, .queued, .server_destroyed => unreachable,
+                .not_created, .queued, .create_sent, .server_destroyed => unreachable,
             }
             return .rendered;
         }
@@ -598,8 +611,8 @@ pub fn configure(comptime options: ConfigureOptions) type {
                 if (global.conn.?.status == .quit_requested) return update_count;
                 if (window_id.getConfig().window_size_events) {
                     switch (global.window_states[@backingInt(window_id)]) {
-                        .not_created, .queued, .server_destroyed, .destroyed => {},
-                        .created => |created| {
+                        .not_created, .queued, .create_sent, .server_destroyed, .destroyed => {},
+                        .server_created => |created| {
                             const client_size = &windowCustomState(window_id).client_size;
                             if (client_size.x != created.size.x or client_size.y != created.size.y) {
                                 client_size.* = created.size;
@@ -609,8 +622,8 @@ pub fn configure(comptime options: ConfigureOptions) type {
                     }
                 }
                 switch (global.window_states[@backingInt(window_id)]) {
-                    .not_created, .queued, .server_destroyed, .destroyed => {},
-                    .created => |created| if (created.damaged) switch (try drawWindow(window_id)) {
+                    .not_created, .queued, .create_sent, .server_destroyed, .destroyed => {},
+                    .server_created => |created| if (created.damaged) switch (try drawWindow(window_id)) {
                         .rendered => update_count += 1,
                         .not_ready => {},
                     },
@@ -779,7 +792,7 @@ pub fn configure(comptime options: ConfigureOptions) type {
                             // zin sends nothing for it and the app wasn't told, so
                             // every error is for a request sent before the destroy
                             .server_destroyed => true,
-                            .not_created, .queued, .created, .destroyed => if (global.race_errors_through[index]) |through|
+                            .not_created, .queued, .create_sent, .server_created, .destroyed => if (global.race_errors_through[index]) |through|
                                 !platform.sequenceBefore(&global.conn.?, through, err.sequence)
                             else
                                 false,
@@ -831,7 +844,7 @@ pub fn configure(comptime options: ConfigureOptions) type {
                                             if (window_id.getConfig().dpi_events) {
                                                 switch (global.window_states[@backingInt(window_id)]) {
                                                     .not_created, .destroyed => {},
-                                                    .queued, .created, .server_destroyed => windowCallback(window_id)(.dpi_change),
+                                                    .queued, .create_sent, .server_created, .server_destroyed => windowCallback(window_id)(.dpi_change),
                                                 }
                                             }
                                         }
@@ -862,7 +875,7 @@ pub fn configure(comptime options: ConfigureOptions) type {
                 },
                 inline .KeyPress, .KeyRelease => |_, kind| {
                     const event = try readEvent(source, kind);
-                    const w = eventWindow(event.event) orelse return;
+                    const w = (try eventWindow(event.event)) orelse return;
                     switch (w) {
                         inline else => |window_id| if (window_id.getConfig().key_events) {
                             if (global.conn.?.state.ready.keymap.getKeysym(event.keycode, event.state.mod())) |keysym| {
@@ -880,7 +893,7 @@ pub fn configure(comptime options: ConfigureOptions) type {
                 },
                 .ButtonPress => {
                     const event = try readEvent(source, .ButtonPress);
-                    const w = eventWindow(event.event) orelse return;
+                    const w = (try eventWindow(event.event)) orelse return;
                     const pos: common.XY(i32) = .{ .x = @intCast(event.event_x), .y = @intCast(event.event_y) };
                     if (platform.mouseScrollFromMsg(event.button)) |scroll| {
                         switch (w) {
@@ -918,7 +931,7 @@ pub fn configure(comptime options: ConfigureOptions) type {
                 },
                 .ButtonRelease => {
                     const event = try readEvent(source, .ButtonRelease);
-                    const w = eventWindow(event.event) orelse return;
+                    const w = (try eventWindow(event.event)) orelse return;
                     // the press of a wheel button is the whole event
                     if (platform.mouseScrollFromMsg(event.button) != null) return;
                     const button_id = platform.mouseButtonFromMsg(event.button) orelse {
@@ -941,7 +954,7 @@ pub fn configure(comptime options: ConfigureOptions) type {
                 },
                 .MotionNotify => {
                     const event = try readEvent(source, .MotionNotify);
-                    const w = eventWindow(event.event) orelse return;
+                    const w = (try eventWindow(event.event)) orelse return;
                     switch (w) {
                         inline else => |window_id| if (window_id.getConfig().mouse_events) {
                             windowCallback(window_id)(.{ .mouse = .{
@@ -958,8 +971,8 @@ pub fn configure(comptime options: ConfigureOptions) type {
                 },
                 .Expose => {
                     const event = try readEvent(source, .Expose);
-                    const w = eventWindow(event.window) orelse return;
-                    global.window_states[@backingInt(w)].created.damaged = true;
+                    const w = (try eventWindow(event.window)) orelse return;
+                    global.window_states[@backingInt(w)].server_created.damaged = true;
                 },
                 .MappingNotify => {
                     const send_event = source.sendEvent();
@@ -1023,14 +1036,14 @@ pub fn configure(comptime options: ConfigureOptions) type {
                     // from StructureNotify on another window, e.g. one the app selected itself
                     if (event.event != event.window) return;
                     // the app's own destroys are filtered out here, the window is destroyed already
-                    const w = eventWindow(event.window) orelse return;
+                    const w = (try eventWindow(event.window)) orelse return;
                     switch (w) {
                         inline else => |window_id| try onServerDestroyed(window_id),
                     }
                 },
                 .ClientMessage => {
                     const event = try readEvent(source, .ClientMessage);
-                    const w = eventWindow(event.window) orelse return;
+                    const w = (try eventWindow(event.window)) orelse return;
                     const protocol = std.mem.readInt(u32, event.data[0..4], builtin.cpu.arch.endian());
                     if (event.format == 32 and event.type == global.conn.?.state.ready.wm_protocols and protocol == @backingInt(global.conn.?.state.ready.wm_delete_window)) {
                         switch (w) {
@@ -1045,8 +1058,8 @@ pub fn configure(comptime options: ConfigureOptions) type {
                     // 4.1.5) and zin only uses the size, which the server's has
                     if (send_event) return;
                     if (event.event != event.window) return;
-                    const w = eventWindow(event.window) orelse return;
-                    const created = &global.window_states[@backingInt(w)].created;
+                    const w = (try eventWindow(event.window)) orelse return;
+                    const created = &global.window_states[@backingInt(w)].server_created;
                     if (event.width == created.size.x and event.height == created.size.y) return;
                     created.size = .{ .x = event.width, .y = event.height };
                     if (created.presenter) |*presenter| {
@@ -1068,14 +1081,14 @@ pub fn configure(comptime options: ConfigureOptions) type {
                     };
                     if (event.isPresentCompleteNotify(present_opcode_base)) {
                         const complete = try source.read3Full(.present_CompleteNotify);
-                        const presenter = eventPresenter(complete.window) orelse return;
+                        const presenter = (try eventPresenter(complete.window)) orelse return;
                         if (!try presenter.handleCompleteNotify(complete)) {
                             log.err("Present CompleteNotify for window {} has an unexpected event id {}", .{ @backingInt(complete.window), complete.event_id });
                             return error.X11UnexpectedMessage;
                         }
                     } else if (event.isPresentIdleNotify(present_opcode_base)) {
                         const idle = try source.read3Full(.present_IdleNotify);
-                        const presenter = eventPresenter(idle.window) orelse return;
+                        const presenter = (try eventPresenter(idle.window)) orelse return;
                         if (!try presenter.handleIdleNotify(idle)) {
                             log.err("Present IdleNotify for window {} has an unexpected event id {}", .{ @backingInt(idle.window), idle.event_id });
                             return error.X11UnexpectedMessage;
@@ -1099,6 +1112,14 @@ pub fn configure(comptime options: ConfigureOptions) type {
                             return;
                         }
                     }
+                    if (global.conn.?.windowFromX11Id(event.window)) |index| {
+                        if (event.atom == global.conn.?.state.ready.wm_protocols and event.state == .new_value) {
+                            switch (@as(options.WindowId, @fromBackingInt(@intCast(index)))) {
+                                inline else => |window_id| try onServerCreated(window_id),
+                            }
+                            return;
+                        }
+                    }
                     log.debug("ignoring PropertyNotify: window={any} atom={any}", .{ event.window, event.atom });
                 },
                 // the core protocol doesn't define them and SendEvent can't send them
@@ -1110,9 +1131,9 @@ pub fn configure(comptime options: ConfigureOptions) type {
             }
         }
 
-        fn eventPresenter(x11_window: x11.Window) ?*x11.Presenter {
-            const w = eventWindow(x11_window) orelse return null;
-            const created = &global.window_states[@backingInt(w)].created;
+        fn eventPresenter(x11_window: x11.Window) error{X11UnexpectedMessage}!?*x11.Presenter {
+            const w = (try eventWindow(x11_window)) orelse return null;
+            const created = &global.window_states[@backingInt(w)].server_created;
             if (created.presenter) |*presenter| return presenter;
             log.debug("ignoring Present event for window {t}, which has no presenter", .{w});
             return null;
