@@ -1,4 +1,8 @@
-pub fn configure(comptime options: common.ConfigureOptions) type {
+pub const ConfigureOptions = struct {
+    ThreadId: type,
+    WindowId: type,
+};
+pub fn configure(comptime options: ConfigureOptions) type {
     return struct {
         pub const panic = platform.panic;
         pub const mainLoop = platform.mainLoop;

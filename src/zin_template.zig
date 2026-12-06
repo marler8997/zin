@@ -9,9 +9,13 @@ pub fn configure(comptime options: ConfigureOptions) type {
     return struct {
         pub const platform_kind = common.platform_kind;
         pub const platform = switch (common.platform_kind) {
-            .x11 => @import("x11_template.zig").configure(options),
-            .win32 => @import("win32_template.zig").configure(options),
-            .macos => @import("macos_template.zig").configure(options),
+            .x11 => @import("x11_template.zig").configure(.{
+                .ThreadId = options.ThreadId,
+                .WindowId = options.WindowId,
+                .on_unhandled_reply = options.x11_on_unhandled_reply,
+            }),
+            .win32 => @import("win32_template.zig").configure(.{ .ThreadId = options.ThreadId, .WindowId = options.WindowId }),
+            .macos => @import("macos_template.zig").configure(.{ .ThreadId = options.ThreadId, .WindowId = options.WindowId }),
         };
 
         pub const enforceDpiAwareWin32Debug = zin_template.enforceDpiAwareWin32Debug;

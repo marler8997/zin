@@ -1,4 +1,9 @@
-pub fn configure(comptime options: common.ConfigureOptions) type {
+pub const ConfigureOptions = struct {
+    ThreadId: type,
+    WindowId: type,
+    on_unhandled_reply: ?*const common.X11UnhandledReplyFn,
+};
+pub fn configure(comptime options: ConfigureOptions) type {
     return struct {
         pub const x11 = platform.x11;
         pub const win32 = platform.win32;
@@ -850,7 +855,7 @@ pub fn configure(comptime options: common.ConfigureOptions) type {
                     }
 
                     const remaining = source.replyRemainingSize();
-                    if (options.x11_on_unhandled_reply) |func| {
+                    if (options.on_unhandled_reply) |func| {
                         try func(reply.flexible, reply.sequence, reply.word_count);
                         // quitMainLoop shut the socket down, the rest of the reply
                         // doesn't matter

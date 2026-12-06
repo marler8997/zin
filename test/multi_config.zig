@@ -5,6 +5,12 @@ const zin_template = @import("zin_template");
 
 const a = zin_template.configure(.{ .ThreadId = AThreadId, .WindowId = AWindowId });
 const b = zin_template.configure(.{ .ThreadId = BThreadId, .WindowId = BWindowId });
+const a_with_reply = zin_template.configure(.{ .ThreadId = AThreadId, .WindowId = AWindowId, .x11_on_unhandled_reply = unhandledReply });
+fn unhandledReply(flexible: u8, sequence: u16, word_count: u32) error{ ReadFailed, EndOfStream, Protocol }!void {
+    _ = flexible;
+    _ = sequence;
+    _ = word_count;
+}
 
 const AThreadId = enum { ui };
 const AWindowId = enum {
@@ -61,6 +67,10 @@ test "each configuration tracks its own threads" {
     defer a.threadDeinit(.ui);
     if (b.threadInit(.first)) |err| std.debug.panic("{f}", .{err});
     defer b.threadDeinit(.first);
+}
+
+test "only the options a platform uses separate configurations" {
+    try std.testing.expectEqual(a.platform_kind != .x11, a.platform == a_with_reply.platform);
 }
 
 test "both configurations compile" {
