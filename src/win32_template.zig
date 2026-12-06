@@ -30,8 +30,6 @@ pub fn configure(comptime options: ConfigureOptions) type {
             };
         }
 
-        const thread_count = @typeInfo(options.ThreadId).@"enum".field_names.len;
-
         const window_count = @typeInfo(options.WindowId).@"enum".field_names.len;
 
         const global = struct {
@@ -39,49 +37,14 @@ pub fn configure(comptime options: ConfigureOptions) type {
             var windows: [window_count]?platform.Window = @splat(null);
             /// the app can't create a window it destroyed again
             var windows_destroyed: [window_count]bool = @splat(false);
-            var thread_init_checks: [thread_count]common.ThreadInitCheck(options.ThreadId) = @splat(.{});
-            /// The Direct2D factory of each thread that has a direct2d window, set
-            /// between that thread's threadInit and threadDeinit.
-            var d2d_factories: [d2d_layout.factory_count]*win32.ID2D1Factory = undefined;
             var d2d_windows: D2dWindows = .{};
         };
 
-        pub fn threadInit(id: options.ThreadId) ?platform.ThreadInitError {
-            const check = &global.thread_init_checks[@backingInt(id)];
-            check.onThreadInit(id);
-            switch (id) {
-                inline else => |comptime_id| if (comptime d2d_layout.factory_index[@backingInt(comptime_id)]) |index| {
-                    const hr = win32.D2D1CreateFactory(
-                        .SINGLE_THREADED,
-                        win32.IID_ID2D1Factory,
-                        null,
-                        @ptrCast(&global.d2d_factories[index]),
-                    );
-                    if (hr.failed) {
-                        check.onThreadDeinit(id);
-                        return .{ .d2d_create_factory = hr };
-                    }
-                },
-            }
-            return null;
-        }
-
-        pub fn threadDeinit(id: options.ThreadId) void {
-            enforceThread(id);
-            switch (id) {
-                inline else => |comptime_id| if (comptime d2d_layout.factory_index[@backingInt(comptime_id)]) |index| {
-                    _ = global.d2d_factories[index].IUnknown.Release();
-                    global.d2d_factories[index] = undefined;
-                },
-            }
-            global.thread_init_checks[@backingInt(id)].onThreadDeinit(id);
-        }
-
-        /// Panics with runtime safety unless called on the thread that called
-        /// threadInit with `id`.
-        pub fn enforceThread(id: options.ThreadId) void {
-            global.thread_init_checks[@backingInt(id)].enforce(id);
-        }
+        const threads = Threads(options.ThreadId);
+        pub const threadInit = threads.threadInit;
+        pub const threadDeinit = threads.threadDeinit;
+        pub const enforceThread = threads.enforceThread;
+        pub const d2dFactory = threads.d2dFactory;
 
         fn registerWindowClass(
             comptime window_id: options.WindowId,
@@ -136,48 +99,6 @@ pub fn configure(comptime options: ConfigureOptions) type {
                 "window '" ++ @tagName(window_id) ++ "' doesn't use direct2d",
             );
             return &@field(global.d2d_windows, @tagName(window_id));
-        }
-
-        /// Where each thread with a direct2d window keeps its Direct2D factory in
-        /// `global.d2d_factories`.
-        const D2dLayout = struct {
-            factory_count: usize,
-            /// A thread's index in `global.d2d_factories`, null if none of its
-            /// windows use direct2d.
-            factory_index: [thread_count]?usize,
-        };
-
-        const d2d_layout: D2dLayout = blk: {
-            @setEvalBranchQuota(1000 + 20 * (window_count + thread_count));
-            var layout: D2dLayout = .{
-                .factory_count = 0,
-                .factory_index = @splat(null),
-            };
-            var thread_has_d2d: [thread_count]bool = @splat(false);
-            for (std.enums.values(options.WindowId)) |window_id| {
-                const config = window_id.getConfig();
-                switch (config.win32.render) {
-                    .gdi => {},
-                    .direct2d => thread_has_d2d[@backingInt(config.thread)] = true,
-                }
-            }
-            for (thread_has_d2d, &layout.factory_index) |has_d2d, *index| {
-                if (!has_d2d) continue;
-                index.* = layout.factory_count;
-                layout.factory_count += 1;
-            }
-            break :blk layout;
-        };
-
-        /// The factory of the render target of every direct2d window on thread `id`.
-        /// Geometries and stroke styles drawn on those targets must come from it. It is
-        /// single threaded, so it and everything made from it stay on that thread.
-        pub fn d2dFactory(comptime id: options.ThreadId) *win32.ID2D1Factory {
-            const index = comptime d2d_layout.factory_index[@backingInt(id)] orelse @compileError(
-                "thread '" ++ @tagName(id) ++ "' has no Direct2D factory because none of its windows use direct2d",
-            );
-            enforceThread(id);
-            return global.d2d_factories[index];
         }
 
         pub fn window(comptime window_id: options.WindowId) type {
@@ -577,6 +498,94 @@ pub fn configure(comptime options: ConfigureOptions) type {
                     }
                 },
             }
+        }
+    };
+}
+
+/// The state of each thread of ThreadId, shared by every configuration with
+/// that ThreadId.
+pub fn Threads(comptime ThreadId: type) type {
+    common.checkThreadConfigs(ThreadId);
+    return struct {
+        const thread_count = @typeInfo(ThreadId).@"enum".field_names.len;
+
+        const global = struct {
+            var thread_init_checks: [thread_count]common.ThreadInitCheck(ThreadId) = @splat(.{});
+            /// The Direct2D factory of each thread with win32_direct2d, set between
+            /// that thread's threadInit and threadDeinit.
+            var d2d_factories: [d2d_layout.factory_count]*platform.win32.ID2D1Factory = undefined;
+        };
+
+        pub fn threadInit(id: ThreadId) ?platform.ThreadInitError {
+            const check = &global.thread_init_checks[@backingInt(id)];
+            check.onThreadInit(id);
+            switch (id) {
+                inline else => |comptime_id| if (comptime d2d_layout.factory_index[@backingInt(comptime_id)]) |index| {
+                    const hr = platform.win32.D2D1CreateFactory(
+                        .SINGLE_THREADED,
+                        platform.win32.IID_ID2D1Factory,
+                        null,
+                        @ptrCast(&global.d2d_factories[index]),
+                    );
+                    if (hr.failed) {
+                        check.onThreadDeinit(id);
+                        return .{ .d2d_create_factory = hr };
+                    }
+                },
+            }
+            return null;
+        }
+
+        pub fn threadDeinit(id: ThreadId) void {
+            enforceThread(id);
+            switch (id) {
+                inline else => |comptime_id| if (comptime d2d_layout.factory_index[@backingInt(comptime_id)]) |index| {
+                    _ = global.d2d_factories[index].IUnknown.Release();
+                    global.d2d_factories[index] = undefined;
+                },
+            }
+            global.thread_init_checks[@backingInt(id)].onThreadDeinit(id);
+        }
+
+        /// Panics with runtime safety unless called on the thread that called
+        /// threadInit with `id`.
+        pub fn enforceThread(id: ThreadId) void {
+            global.thread_init_checks[@backingInt(id)].enforce(id);
+        }
+
+        /// Where each thread with win32_direct2d keeps its Direct2D factory in
+        /// `global.d2d_factories`.
+        const D2dLayout = struct {
+            factory_count: usize,
+            /// A thread's index in `global.d2d_factories`, null without
+            /// win32_direct2d.
+            factory_index: [thread_count]?usize,
+        };
+
+        const d2d_layout: D2dLayout = blk: {
+            @setEvalBranchQuota(1000 + 20 * thread_count);
+            var layout: D2dLayout = .{
+                .factory_count = 0,
+                .factory_index = @splat(null),
+            };
+            for (std.enums.values(ThreadId), &layout.factory_index) |id, *index| {
+                if (!id.getConfig().win32_direct2d) continue;
+                index.* = layout.factory_count;
+                layout.factory_count += 1;
+            }
+            break :blk layout;
+        };
+
+        /// The factory of the render target of every direct2d window on thread `id`,
+        /// in every configuration with this ThreadId. Geometries and stroke styles
+        /// drawn on those targets must come from it. It is single threaded, so it and
+        /// everything made from it stay on that thread.
+        pub fn d2dFactory(comptime id: ThreadId) *platform.win32.ID2D1Factory {
+            const index = comptime d2d_layout.factory_index[@backingInt(id)] orelse @compileError(
+                "thread '" ++ @tagName(id) ++ "' has no Direct2D factory, its getConfig() doesn't set win32_direct2d",
+            );
+            enforceThread(id);
+            return global.d2d_factories[index];
         }
     };
 }

@@ -75,8 +75,6 @@ pub fn configure(comptime options: ConfigureOptions) type {
         const window_count = @typeInfo(options.WindowId).@"enum".field_names.len;
 
         const global = struct {
-            var thread_init_checks: [@typeInfo(options.ThreadId).@"enum".field_names.len]common.ThreadInitCheck(options.ThreadId) = @splat(.{});
-
             var pinned: platform.ConnectionPinned = undefined;
             var conn: ?platform.Connection = null;
 
@@ -108,20 +106,10 @@ pub fn configure(comptime options: ConfigureOptions) type {
             }
         };
 
-        pub fn threadInit(id: options.ThreadId) ?platform.ThreadInitError {
-            global.thread_init_checks[@backingInt(id)].onThreadInit(id);
-            return null;
-        }
-
-        pub fn threadDeinit(id: options.ThreadId) void {
-            global.thread_init_checks[@backingInt(id)].onThreadDeinit(id);
-        }
-
-        /// Panics with runtime safety unless called on the thread that called
-        /// threadInit with `id`.
-        pub fn enforceThread(id: options.ThreadId) void {
-            global.thread_init_checks[@backingInt(id)].enforce(id);
-        }
+        const threads = Threads(options.ThreadId);
+        pub const threadInit = threads.threadInit;
+        pub const threadDeinit = threads.threadDeinit;
+        pub const enforceThread = threads.enforceThread;
 
         pub fn connect(
             thread: options.ThreadId,
@@ -1139,6 +1127,32 @@ pub fn configure(comptime options: ConfigureOptions) type {
             const event = try source.read2(category);
             onServerSequence(event.sequence);
             return event;
+        }
+    };
+}
+
+/// The state of each thread of ThreadId, shared by every configuration with
+/// that ThreadId.
+pub fn Threads(comptime ThreadId: type) type {
+    common.checkThreadConfigs(ThreadId);
+    return struct {
+        const global = struct {
+            var thread_init_checks: [@typeInfo(ThreadId).@"enum".field_names.len]common.ThreadInitCheck(ThreadId) = @splat(.{});
+        };
+
+        pub fn threadInit(id: ThreadId) ?platform.ThreadInitError {
+            global.thread_init_checks[@backingInt(id)].onThreadInit(id);
+            return null;
+        }
+
+        pub fn threadDeinit(id: ThreadId) void {
+            global.thread_init_checks[@backingInt(id)].onThreadDeinit(id);
+        }
+
+        /// Panics with runtime safety unless called on the thread that called
+        /// threadInit with `id`.
+        pub fn enforceThread(id: ThreadId) void {
+            global.thread_init_checks[@backingInt(id)].enforce(id);
         }
     };
 }

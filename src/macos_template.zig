@@ -17,29 +17,13 @@ pub fn configure(comptime options: ConfigureOptions) type {
             return platform.Draw(window_id.getConfig().TextId);
         }
 
-        pub fn threadInit(id: options.ThreadId) ?platform.ThreadInitError {
-            platform.enforceNSApplicationLoaded();
-            if (std.debug.runtime_safety and 0 == platform.pthread_main_np()) std.debug.panic(
-                "threadInit(.{t}) was not called on the main thread, which AppKit requires",
-                .{id},
-            );
-            global.thread_init_checks[@backingInt(id)].onThreadInit(id);
-            return null;
-        }
-
-        pub fn threadDeinit(id: options.ThreadId) void {
-            global.thread_init_checks[@backingInt(id)].onThreadDeinit(id);
-        }
-
-        /// Panics with runtime safety unless called on the thread that called
-        /// threadInit with `id`.
-        pub fn enforceThread(id: options.ThreadId) void {
-            global.thread_init_checks[@backingInt(id)].enforce(id);
-        }
+        const threads = Threads(options.ThreadId);
+        pub const threadInit = threads.threadInit;
+        pub const threadDeinit = threads.threadDeinit;
+        pub const enforceThread = threads.enforceThread;
 
         const window_count = @typeInfo(options.WindowId).@"enum".field_names.len;
         const global = struct {
-            var thread_init_checks: [@typeInfo(options.ThreadId).@"enum".field_names.len]common.ThreadInitCheck(options.ThreadId) = @splat(.{});
             var classes: [window_count]?platform.AnyZinView = @splat(null);
             var windows: [window_count]?platform.NSWindow = @splat(null);
             var callbacks: [window_count]?*const anyopaque = @splat(null);
@@ -110,6 +94,37 @@ pub fn configure(comptime options: ConfigureOptions) type {
                     (platform.AnyZinView{ .obj = view }).startTimer(id_int, nanos);
                 }
             };
+        }
+    };
+}
+
+/// The state of each thread of ThreadId, shared by every configuration with
+/// that ThreadId.
+pub fn Threads(comptime ThreadId: type) type {
+    common.checkThreadConfigs(ThreadId);
+    return struct {
+        const global = struct {
+            var thread_init_checks: [@typeInfo(ThreadId).@"enum".field_names.len]common.ThreadInitCheck(ThreadId) = @splat(.{});
+        };
+
+        pub fn threadInit(id: ThreadId) ?platform.ThreadInitError {
+            platform.enforceNSApplicationLoaded();
+            if (std.debug.runtime_safety and 0 == platform.pthread_main_np()) std.debug.panic(
+                "threadInit(.{t}) was not called on the main thread, which AppKit requires",
+                .{id},
+            );
+            global.thread_init_checks[@backingInt(id)].onThreadInit(id);
+            return null;
+        }
+
+        pub fn threadDeinit(id: ThreadId) void {
+            global.thread_init_checks[@backingInt(id)].onThreadDeinit(id);
+        }
+
+        /// Panics with runtime safety unless called on the thread that called
+        /// threadInit with `id`.
+        pub fn enforceThread(id: ThreadId) void {
+            global.thread_init_checks[@backingInt(id)].enforce(id);
         }
     };
 }

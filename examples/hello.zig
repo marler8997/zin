@@ -2,13 +2,22 @@ const builtin = @import("builtin");
 const std = @import("std");
 const build_options = @import("build_options");
 const zin = @import("zin_template").configure(.{
-    .ThreadId = enum { main },
+    .ThreadId = ThreadId,
     .WindowId = WindowId,
     // An optional callback if an x11 unhandled reply comes in.  Allows apps to
     // send their own X11 requests outside of what Zin supports.
     .x11_on_unhandled_reply = x11UnhandledReply,
 });
 const win32 = zin.platform.win32;
+
+const ThreadId = enum {
+    main,
+    pub fn getConfig(self: ThreadId) zin.ThreadConfig {
+        return switch (self) {
+            .main => .{ .win32_direct2d = build_options.win32_direct2d },
+        };
+    }
+};
 
 const WindowId = enum {
     main,

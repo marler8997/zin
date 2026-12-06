@@ -9,10 +9,17 @@
 const builtin = @import("builtin");
 const std = @import("std");
 const zin = @import("zin_template").configure(.{
-    .ThreadId = enum { main },
+    .ThreadId = ThreadId,
     .WindowId = WindowId,
     .x11_on_unhandled_reply = onUnhandledReply,
 });
+const ThreadId = enum {
+    main,
+    pub fn getConfig(self: ThreadId) zin.ThreadConfig {
+        _ = self;
+        return .{ .win32_direct2d = false };
+    }
+};
 const x11 = zin.platform.x11;
 const win32 = zin.platform.win32;
 

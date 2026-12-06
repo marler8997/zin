@@ -4,6 +4,12 @@ const std = @import("std");
 const common = @import("common.zig");
 
 pub const ConfigureOptions = common.ConfigureOptions;
+pub const ThreadConfig = common.ThreadConfig;
+pub const Threads = switch (common.platform_kind) {
+    .x11 => @import("x11_template.zig").Threads,
+    .win32 => @import("win32_template.zig").Threads,
+    .macos => @import("macos_template.zig").Threads,
+};
 
 pub fn configure(comptime options: ConfigureOptions) type {
     return struct {
@@ -66,6 +72,7 @@ pub fn configure(comptime options: ConfigureOptions) type {
         pub const MouseButtonsDown = common.MouseButtonsDown;
         pub const MouseState = zin_template.MouseState;
         pub const WindowConfigData = common.WindowConfigData(options.ThreadId);
+        pub const ThreadConfig = common.ThreadConfig;
         pub const timerIdFromInt = common.timerIdFromInt;
         pub const DestroyedReason = common.DestroyedReason;
         pub const Callback = platform.Callback;

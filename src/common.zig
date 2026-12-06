@@ -49,9 +49,11 @@ pub const X11ConnectOptions = struct {
 };
 
 pub const ConfigureOptions = struct {
-    /// An enum with a tag for each thread that uses zin. A thread passes its
-    /// tag to threadInit, and calls that take a thread check that they run on
-    /// it.
+    /// An enum with a tag for each thread that uses zin. It declares
+    /// `fn getConfig(self: ThreadId) ThreadConfig`. A thread passes its tag to
+    /// threadInit, and calls that take a thread check that they run on it.
+    /// Configurations with the same ThreadId share each thread's state, so a
+    /// thread calls threadInit once for all of them.
     ThreadId: type,
     /// An enum with a tag for each window. It declares
     /// `fn getConfig(self: WindowId) WindowConfigData` to configure each
@@ -68,6 +70,17 @@ pub const PanicOptions = struct {
     win32_style: @import("win32").everything.MESSAGEBOX_STYLE = .{ .ICONASTERISK = 1 },
     // TODO: add option/logic to include the stacktrace in the messagebox
 };
+
+pub const ThreadConfig = struct {
+    /// The thread has direct2d windows. Its threadInit creates the Direct2D
+    /// factory they share, in every configuration with this ThreadId.
+    win32_direct2d: bool,
+};
+
+/// Compile error unless every tag of ThreadId has a ThreadConfig.
+pub fn checkThreadConfigs(comptime ThreadId: type) void {
+    for (std.enums.values(ThreadId)) |id| _ = @as(ThreadConfig, id.getConfig());
+}
 
 /// With runtime safety, remembers which OS thread called threadInit with a
 /// `ThreadId` so that later use from any other thread panics.
