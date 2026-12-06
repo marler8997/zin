@@ -149,62 +149,89 @@ pub fn D2dWindow(TextId: type) type {
         objects: ?D2dObjects = null,
         /// Indexed by the window's `TextId`.
         stored_texts: [@typeInfo(TextId).@"enum".field_names.len]D2dStoredText = @splat(.{}),
-
-        const Self = @This();
-
-        /// The window's render target at `size`, made from `factory` if the
-        /// window has none or lost it.
-        pub fn updateTarget(
-            self: *Self,
-            factory: *win32.ID2D1Factory,
-            hwnd: win32.HWND,
-            size: win32.SIZE,
-        ) *win32.ID2D1HwndRenderTarget {
-            if (self.objects) |objects| {
-                const hr = objects.target.Resize(&d2dSize(size));
-                if (!hr.failed) return objects.target;
-                if (hr != win32.D2DERR_RECREATE_TARGET) std.debug.panic(
-                    "ID2D1HwndRenderTarget.Resize to {d}x{d} failed, hresult={f}",
-                    .{ size.cx, size.cy, hr },
-                );
-                self.releaseObjects();
-            }
-            var target: *win32.ID2D1HwndRenderTarget = undefined;
-            const hr = factory.CreateHwndRenderTarget(
-                &.{
-                    .type = .DEFAULT,
-                    .pixelFormat = .{ .format = .UNKNOWN, .alphaMode = .UNKNOWN },
-                    .dpiX = 0,
-                    .dpiY = 0,
-                    .usage = .{},
-                    .minLevel = .DEFAULT,
-                },
-                &.{ .hwnd = hwnd, .pixelSize = d2dSize(size), .presentOptions = .{} },
-                &target,
-            );
-            if (hr.failed) std.debug.panic(
-                "CreateHwndRenderTarget at {d}x{d} failed, hresult={f}",
-                .{ size.cx, size.cy, hr },
-            );
-            {
-                var device_context: *win32.ID2D1DeviceContext = undefined;
-                const query_hr = target.IUnknown.QueryInterface(win32.IID_ID2D1DeviceContext, @ptrCast(&device_context));
-                if (query_hr.failed) win32.panicHresult("QueryInterface for ID2D1DeviceContext", query_hr);
-                defer _ = device_context.IUnknown.Release();
-                device_context.SetUnitMode(.PIXELS);
-            }
-            self.objects = .{ .target = target, .factory = factory };
-            return target;
-        }
-
-        pub fn releaseObjects(self: *Self) void {
-            const objects = &(self.objects orelse return);
-            if (objects.solid_brush) |brush| _ = brush.IUnknown.Release();
-            _ = objects.target.IUnknown.Release();
-            self.objects = null;
-        }
     };
 }
+
+/// The render target in `objects` at `size`, made from `factory` if there's
+/// none or the window lost it.
+fn updateD2dTarget(
+    objects: *?D2dObjects,
+    factory: *win32.ID2D1Factory,
+    hwnd: win32.HWND,
+    size: win32.SIZE,
+) *win32.ID2D1HwndRenderTarget {
+    if (objects.*) |*existing| {
+        const hr = existing.target.Resize(&d2dSize(size));
+        if (!hr.failed) return existing.target;
+        if (hr != win32.D2DERR_RECREATE_TARGET) std.debug.panic(
+            "ID2D1HwndRenderTarget.Resize to {d}x{d} failed, hresult={f}",
+            .{ size.cx, size.cy, hr },
+        );
+        releaseD2dObjects(objects);
+    }
+    var target: *win32.ID2D1HwndRenderTarget = undefined;
+    const hr = factory.CreateHwndRenderTarget(
+        &.{
+            .type = .DEFAULT,
+            .pixelFormat = .{ .format = .UNKNOWN, .alphaMode = .UNKNOWN },
+            .dpiX = 0,
+            .dpiY = 0,
+            .usage = .{},
+            .minLevel = .DEFAULT,
+        },
+        &.{ .hwnd = hwnd, .pixelSize = d2dSize(size), .presentOptions = .{} },
+        &target,
+    );
+    if (hr.failed) std.debug.panic(
+        "CreateHwndRenderTarget at {d}x{d} failed, hresult={f}",
+        .{ size.cx, size.cy, hr },
+    );
+    {
+        var device_context: *win32.ID2D1DeviceContext = undefined;
+        const query_hr = target.IUnknown.QueryInterface(win32.IID_ID2D1DeviceContext, @ptrCast(&device_context));
+        if (query_hr.failed) win32.panicHresult("QueryInterface for ID2D1DeviceContext", query_hr);
+        defer _ = device_context.IUnknown.Release();
+        device_context.SetUnitMode(.PIXELS);
+    }
+    objects.* = .{ .target = target, .factory = factory };
+    return target;
+}
+
+pub fn releaseD2dObjects(objects: *?D2dObjects) void {
+    const existing = if (objects.*) |*existing| existing else return;
+    if (existing.solid_brush) |brush| _ = brush.IUnknown.Release();
+    _ = existing.target.IUnknown.Release();
+    objects.* = null;
+}
+
+/// A direct2d paint of a window, between BeginDraw and EndDraw on its render
+/// target.
+pub const D2dPaint = struct {
+    target: *win32.ID2D1HwndRenderTarget,
+    size: win32.SIZE,
+
+    /// Makes or resizes the window's render target in `objects` and begins
+    /// drawing on it.
+    pub fn begin(objects: *?D2dObjects, factory: *win32.ID2D1Factory, hwnd: win32.HWND) D2dPaint {
+        const size = win32.getClientSize(hwnd);
+        const target = updateD2dTarget(objects, factory, hwnd, size);
+        target.ID2D1RenderTarget.BeginDraw();
+        return .{ .target = target, .size = size };
+    }
+
+    /// Ends drawing. On a device loss it releases `objects` and invalidates the
+    /// window so the next paint makes a new target.
+    pub fn end(paint: D2dPaint, objects: *?D2dObjects, hwnd: win32.HWND) void {
+        const hr = paint.target.ID2D1RenderTarget.EndDraw(null, null);
+        if (hr.failed) {
+            @branchHint(.unlikely);
+            if (hr == win32.D2DERR_RECREATE_TARGET) {
+                releaseD2dObjects(objects);
+                win32.invalidateHwnd(hwnd);
+            } else win32.panicHresult("ID2D1RenderTarget.EndDraw", hr);
+        }
+    }
+};
 
 /// A window's render target and what was created from it, which a device loss
 /// replaces together.
@@ -609,6 +636,62 @@ pub const PolygonPoint = extern struct {
     point: win32.POINT,
     pub fn xy(x: i32, y: i32) PolygonPoint {
         return .{ .point = .{ .x = x, .y = y } };
+    }
+};
+
+/// A GDI paint of a window. With a backbuffer, drawing goes to a bitmap that
+/// `end` copies to the window.
+pub const GdiPaint = struct {
+    paintdc: win32.HDC,
+    backbuffer: ?Backbuffer,
+
+    const Backbuffer = struct {
+        memdc: win32.HDC,
+        bmp: win32.HBITMAP,
+        old_bmp: ?win32.HGDIOBJ,
+        size: win32.SIZE,
+    };
+
+    pub fn begin(hwnd: win32.HWND, paintdc: win32.HDC, use_backbuffer: bool) GdiPaint {
+        const paint: GdiPaint = .{
+            .paintdc = paintdc,
+            .backbuffer = if (use_backbuffer) blk: {
+                const size = win32.getClientSize(hwnd);
+                // todo: worth it to cache between frames?
+                const memdc = win32.CreateCompatibleDC(paintdc);
+                // todo: worth it to cache between frames?
+                const bmp = win32.CreateCompatibleBitmap(paintdc, size.cx, size.cy) orelse win32.panicWin32("CreateCompatibleBitmap", win32.GetLastError());
+                break :blk .{ .memdc = memdc, .bmp = bmp, .old_bmp = win32.SelectObject(memdc, bmp), .size = size };
+            } else null,
+        };
+        if (0 == win32.SetBkMode(paint.hdc(), .TRANSPARENT)) win32.panicWin32("SetBkMode", win32.GetLastError());
+        return paint;
+    }
+
+    /// Where the draw callback draws.
+    pub fn hdc(paint: GdiPaint) win32.HDC {
+        return if (paint.backbuffer) |backbuffer| backbuffer.memdc else paint.paintdc;
+    }
+
+    pub fn end(paint: GdiPaint) void {
+        const backbuffer = paint.backbuffer orelse return;
+        if (0 == win32.BitBlt(
+            paint.paintdc,
+            0,
+            0,
+            backbuffer.size.cx,
+            backbuffer.size.cy,
+            backbuffer.memdc,
+            0,
+            0,
+            win32.SRCCOPY,
+        )) win32.panicWin32(
+            "BitBlt",
+            win32.GetLastError(),
+        );
+        _ = win32.SelectObject(backbuffer.memdc, backbuffer.old_bmp);
+        win32.deleteObject(backbuffer.bmp);
+        win32.deleteDc(backbuffer.memdc);
     }
 };
 

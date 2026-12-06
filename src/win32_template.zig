@@ -205,7 +205,7 @@ pub fn configure(comptime options: ConfigureOptions) type {
                                 .gdi => {},
                                 .direct2d => {
                                     const d2d_window = d2dWindow(window_id);
-                                    d2d_window.releaseObjects();
+                                    platform.releaseD2dObjects(&d2d_window.objects);
                                     for (&d2d_window.stored_texts) |*stored| stored.release();
                                 },
                             }
@@ -427,75 +427,29 @@ pub fn configure(comptime options: ConfigureOptions) type {
             var text_id_check: common.TextIdCheck(window_id.getConfig().TextId) = .{};
 
             switch (window_id.getConfig().win32.render) {
-                .gdi => |gdi| if (gdi.use_backbuffer) {
-                    const size = win32.getClientSize(hwnd);
-                    // todo: worth it to cache between frames?
-                    const memdc = win32.CreateCompatibleDC(paintdc);
-                    defer win32.deleteDc(memdc);
-                    // todo: worth it to cache between frames?
-                    const bmp = win32.CreateCompatibleBitmap(paintdc, size.cx, size.cy) orelse win32.panicWin32("CreateCompatibleBitmap", win32.GetLastError());
-                    defer win32.deleteObject(bmp);
-                    const old_bmp = win32.SelectObject(memdc, bmp);
-                    defer _ = win32.SelectObject(memdc, old_bmp);
-
-                    if (0 == win32.SetBkMode(memdc, .TRANSPARENT)) win32.panicWin32("SetBkMode", win32.GetLastError());
-
-                    class.callback(
-                        .{ .draw = .{
-                            .hwnd = hwnd,
-                            .hdc = memdc,
-                            .text_id_check = &text_id_check,
-                            .background = if (comptime window_id.getConfig().dynamic_background) window_id.getConfig().background else {},
-                        } },
-                    );
-                    if (0 == win32.BitBlt(
-                        paintdc,
-                        0,
-                        0,
-                        size.cx,
-                        size.cy,
-                        memdc,
-                        0,
-                        0,
-                        win32.SRCCOPY,
-                    )) win32.panicWin32(
-                        "BitBlt",
-                        win32.GetLastError(),
-                    );
-                } else {
-                    if (0 == win32.SetBkMode(paintdc, .TRANSPARENT)) win32.panicWin32("SetBkMode", win32.GetLastError());
-                    class.callback(
-                        .{ .draw = .{
-                            .hwnd = hwnd,
-                            .hdc = paintdc,
-                            .text_id_check = &text_id_check,
-                            .background = if (comptime window_id.getConfig().dynamic_background) window_id.getConfig().background else {},
-                        } },
-                    );
+                .gdi => |gdi| {
+                    const gdi_paint: platform.GdiPaint = .begin(hwnd, paintdc, gdi.use_backbuffer);
+                    class.callback(.{ .draw = .{
+                        .hwnd = hwnd,
+                        .hdc = gdi_paint.hdc(),
+                        .text_id_check = &text_id_check,
+                        .background = if (comptime window_id.getConfig().dynamic_background) window_id.getConfig().background else {},
+                    } });
+                    gdi_paint.end();
                 },
                 .direct2d => {
-                    const size = win32.getClientSize(hwnd);
                     const d2d_window = d2dWindow(window_id);
-                    const target = d2d_window.updateTarget(d2dFactory(window_id.getConfig().thread), hwnd, size);
-                    target.ID2D1RenderTarget.BeginDraw();
+                    const d2d_paint: platform.D2dPaint = .begin(&d2d_window.objects, d2dFactory(window_id.getConfig().thread), hwnd);
                     class.callback(.{ .draw = .{
                         .hwnd = hwnd,
                         .dpi = win32.dpiFromHwnd(hwnd),
                         .text_id_check = &text_id_check,
                         .d2d_window = d2d_window,
-                        .d2d = &target.ID2D1RenderTarget,
-                        .client_size = .{ .x = size.cx, .y = size.cy },
+                        .d2d = &d2d_paint.target.ID2D1RenderTarget,
+                        .client_size = .{ .x = d2d_paint.size.cx, .y = d2d_paint.size.cy },
                         .background = if (comptime window_id.getConfig().dynamic_background) window_id.getConfig().background else {},
                     } });
-                    const hr = target.ID2D1RenderTarget.EndDraw(null, null);
-                    if (hr.failed) {
-                        @branchHint(.unlikely);
-                        if (hr == win32.D2DERR_RECREATE_TARGET) {
-                            d2d_window.releaseObjects();
-                            // the next paint makes a new target
-                            win32.invalidateHwnd(hwnd);
-                        } else win32.panicHresult("ID2D1RenderTarget.EndDraw", hr);
-                    }
+                    d2d_paint.end(&d2d_window.objects, hwnd);
                 },
             }
         }
