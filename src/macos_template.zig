@@ -6,11 +6,11 @@ pub fn configure(comptime options: common.ConfigureOptions) type {
         pub const PolygonPoint = platform.PolygonPoint;
 
         pub fn Callback(window_id: options.WindowId) type {
-            return common.Callback(
-                options.ThreadId,
-                window_id.getConfig(),
-                platform.Draw(window_id.getConfig().TextId),
-            );
+            return common.Callback(options.ThreadId, window_id.getConfig(), Draw(window_id));
+        }
+
+        pub fn Draw(window_id: options.WindowId) type {
+            return platform.Draw(window_id.getConfig().TextId);
         }
 
         pub fn threadInit(id: options.ThreadId) ?platform.ThreadInitError {

@@ -20,6 +20,7 @@ pub fn configure(comptime options: ConfigureOptions) type {
         pub const X11VisualType = common.X11VisualType;
         pub const L = zin_template.L;
         pub const panic = platform.panic;
+        pub const PanicOptions = common.PanicOptions;
         pub const Connection = if (common.platform_kind == .x11) platform.Connection else struct {
             pub fn deinit(self: Connection, allocator: std.mem.Allocator) void {
                 _ = self;
@@ -29,6 +30,7 @@ pub fn configure(comptime options: ConfigureOptions) type {
         pub const window = platform.window;
         pub const threadInit = platform.threadInit;
         pub const threadDeinit = platform.threadDeinit;
+        pub const ThreadInitError = common.platform.ThreadInitError;
         pub const X11ConnectError = if (common.platform_kind == .x11) platform.ConnectError else struct {
             pub fn format(err: X11ConnectError, writer: *std.Io.Writer) error{WriteFailed}!void {
                 _ = err;
@@ -41,13 +43,29 @@ pub fn configure(comptime options: ConfigureOptions) type {
             platform.enforceThread(thread);
         }
         pub const UnicodeKeyboardState = zin_template.UnicodeKeyboardState;
+        pub const UnicodeKeyboardStateRef = common.UnicodeKeyboardStateRef;
+        pub const max_utf8_per_key = common.max_utf8_per_key;
+        pub const max_wtf16_per_key = common.max_wtf16_per_key;
         pub const Key = common.Key;
+        pub const KeyState = common.KeyState;
+        pub const VirtualKey = common.VirtualKey;
+        pub const ScanCode = common.ScanCode;
+        pub const Win32ExtendedKey = common.Win32ExtendedKey;
+        pub const X11KeyMask = common.X11KeyMask;
+        pub const MacOSKeyMods = common.MacOSKeyMods;
         pub const XY = common.XY;
+        pub const Rect = common.Rect;
+        pub const Rgb8 = common.Rgb8;
+        pub const Mouse = common.Mouse;
+        pub const MouseButtonId = common.MouseButtonId;
+        pub const MouseButtonState = common.MouseButtonState;
         pub const MouseButtonsDown = common.MouseButtonsDown;
+        pub const MouseState = zin_template.MouseState;
         pub const WindowConfigData = common.WindowConfigData(options.ThreadId);
         pub const timerIdFromInt = common.timerIdFromInt;
         pub const DestroyedReason = common.DestroyedReason;
         pub const Callback = platform.Callback;
+        pub const Draw = platform.Draw;
         pub const MaybeWin32Icon = common.MaybeWin32Icon;
         pub fn WindowClassDefinition(window_id: options.WindowId) type {
             return common.WindowClassDefinition(platform.Callback(window_id));
@@ -57,11 +75,14 @@ pub fn configure(comptime options: ConfigureOptions) type {
         pub const LPARAM = common.LPARAM;
         pub const LRESULT = common.LRESULT;
         pub const CreateWindowOptions = common.CreateWindowOptions;
+        pub const CreateWindowError = common.CreateWindowError;
+        pub const WindowSizeInit = common.WindowSizeInit;
         pub const mainLoop = platform.mainLoop;
         pub const quitMainLoop = platform.quitMainLoop;
         pub const scale = common.scale;
         pub const PolygonPoint = platform.PolygonPoint;
         pub const fmtEnum = zin_template.fmtEnum;
+        pub const FmtEnum = zin_template.FmtEnum;
 
         pub const default_conn_write_size = 3000;
         pub const default_conn_read_size = 1000;

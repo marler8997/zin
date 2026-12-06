@@ -13,7 +13,7 @@ pub fn configure(comptime options: common.ConfigureOptions) type {
             return common.Callback(options.ThreadId, window_id.getConfig(), Draw(window_id));
         }
 
-        fn Draw(window_id: options.WindowId) type {
+        pub fn Draw(window_id: options.WindowId) type {
             const config = window_id.getConfig();
             return platform.Draw(.{
                 .TextId = config.TextId,
