@@ -86,8 +86,10 @@ const test_win32_class: zin.WindowClassDefinition(.testWin32) = .{
 };
 
 pub fn main(init: std.process.Init.Minimal) !void {
-    // one-time process initialization
-    try zin.processInit(.{});
+    // enforces the exe has a dpi-aware manifest in win32 debug builds.
+    // feel free to remove this check once a win32 debug build passes it.
+    zin.enforceDpiAwareWin32Debug();
+    try zin.NSApplicationLoad(); // one-time macos initialization
 
     // one-time thread initialization on the thread servicing the UI
     if (zin.threadInit(.main)) |err| std.debug.panic("{f}", .{err});

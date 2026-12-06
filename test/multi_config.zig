@@ -55,7 +55,8 @@ const BWindowId = enum {
 };
 
 test "each configuration tracks its own threads" {
-    try a.processInit(.{});
+    a.enforceDpiAwareWin32Debug();
+    try a.NSApplicationLoad();
     if (a.threadInit(.ui)) |err| std.debug.panic("{f}", .{err});
     defer a.threadDeinit(.ui);
     if (b.threadInit(.first)) |err| std.debug.panic("{f}", .{err});

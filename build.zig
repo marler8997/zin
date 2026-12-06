@@ -30,7 +30,7 @@ pub fn build(b: *std.Build) void {
     });
     zin_template_mod.addOptions("build_options", options);
 
-    // declares the per-monitor DPI awareness that processInit requires on windows
+    // provide a per-monitor v2 DPI awareness manifest for windows exes
     const win32_manifest = b.path("res/win32dpiaware.manifest");
     b.addNamedLazyPath("win32_manifest", win32_manifest);
 

@@ -28,29 +28,25 @@ pub fn panic(panic_opt: common.PanicOptions) type {
     }.panic);
 }
 
-pub fn processInit(opt: common.ProcessInitOptions) common.ProcessInitError!void {
-    _ = opt;
-    global.process_init_check.onProcessInit();
-    if (builtin.mode == .debug) enforcePerMonitorDpiAwareness();
-}
-
-fn enforcePerMonitorDpiAwareness() void {
-    var awareness: win32.PROCESS_DPI_AWARENESS = undefined;
-    {
-        const hr = win32.GetProcessDpiAwareness(null, &awareness);
-        if (hr.failed) std.debug.panic(
-            "GetProcessDpiAwareness failed, hresult={f}",
-            .{hr},
-        );
-    }
-    switch (awareness) {
-        .DPI_UNAWARE, .SYSTEM_DPI_AWARE => std.debug.panic(
-            "zin requires per-monitor DPI awareness but the process is {t}, " ++
-                "make sure you set win32_manifest in your exe and that it contains " ++
-                "PerMonitorV2, see res/win32dpiaware.manifest",
-            .{awareness},
-        ),
-        .PER_MONITOR_DPI_AWARE => {},
+pub fn enforceDpiAwareDebug() void {
+    if (builtin.mode == .debug) {
+        var awareness: win32.PROCESS_DPI_AWARENESS = undefined;
+        {
+            const hr = win32.GetProcessDpiAwareness(null, &awareness);
+            if (hr.failed) std.debug.panic(
+                "GetProcessDpiAwareness failed, hresult={f}",
+                .{hr},
+            );
+        }
+        switch (awareness) {
+            .DPI_UNAWARE, .SYSTEM_DPI_AWARE => std.debug.panic(
+                "zin requires per-monitor DPI awareness but the process is {t}, " ++
+                    "make sure you set win32_manifest in your exe and that it contains " ++
+                    "PerMonitorV2, see res/win32dpiaware.manifest",
+                .{awareness},
+            ),
+            .PER_MONITOR_DPI_AWARE => {},
+        }
     }
 }
 
@@ -141,7 +137,6 @@ pub fn calcTitleLen(title: []const u8) usize {
 }
 
 pub const global = struct {
-    pub var process_init_check: common.ProcessInitCheck = .{};
     var dwrite_factory: std.atomic.Value(?*win32.IDWriteFactory) = .init(null);
 };
 

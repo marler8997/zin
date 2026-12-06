@@ -13,6 +13,10 @@ pub fn configure(comptime options: ConfigureOptions) type {
             .win32 => @import("win32_template.zig").configure(options),
             .macos => @import("macos_template.zig").configure(options),
         };
+
+        pub const enforceDpiAwareWin32Debug = zin_template.enforceDpiAwareWin32Debug;
+        pub const NSApplicationLoad = zin_template.NSApplicationLoad;
+
         pub const X11VisualType = common.X11VisualType;
         pub const L = zin_template.L;
         pub const panic = platform.panic;
@@ -23,7 +27,6 @@ pub fn configure(comptime options: ConfigureOptions) type {
             }
         };
         pub const window = platform.window;
-        pub const processInit = platform.processInit;
         pub const threadInit = platform.threadInit;
         pub const threadDeinit = platform.threadDeinit;
         pub const X11ConnectError = if (common.platform_kind == .x11) platform.ConnectError else struct {
@@ -90,6 +93,27 @@ pub fn configure(comptime options: ConfigureOptions) type {
             }
         }
     };
+}
+
+/// Enforces the exe has a dpi-aware manifest in win32 debug builds. Once this check passes
+/// in a win32 debug exe, it means your build is configured correctly. Feel free to remove the
+/// check afterwards or leave it in to continue enforcing this in debug builds.
+fn enforceDpiAwareWin32Debug() void {
+    switch (common.platform_kind) {
+        .win32 => common.platform.enforceDpiAwareDebug(),
+        .x11, .macos => {},
+    }
+}
+
+const NSApplicationLoadError = switch (common.platform_kind) {
+    .macos => error{NSApplicationLoad},
+    .win32, .x11 => error{},
+};
+fn NSApplicationLoad() NSApplicationLoadError!void {
+    switch (common.platform_kind) {
+        .macos => try common.platform.NSApplicationLoad(),
+        .win32, .x11 => {},
+    }
 }
 
 const L = std.unicode.utf8ToUtf16LeStringLiteral;

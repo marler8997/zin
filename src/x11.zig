@@ -162,10 +162,6 @@ pub const Connection = struct {
     }
 };
 
-pub fn processInit(opt: common.ProcessInitOptions) common.ProcessInitError!void {
-    _ = opt;
-    global.process_init_check.onProcessInit();
-}
 pub const ThreadInitError = struct {
     pub fn format(err: ThreadInitError, writer: *std.Io.Writer) error{WriteFailed}!void {
         _ = err;
@@ -683,7 +679,6 @@ pub const WindowClass = struct {
 pub const min_timer_id_int = 0;
 
 pub const global = struct {
-    pub var process_init_check: common.ProcessInitCheck = .{};
     /// Only accessed atomically.
     var auth_order: x11.Authenticator.Order = .auth_first;
 };

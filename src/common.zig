@@ -25,6 +25,16 @@ pub const platform = switch (platform_kind) {
     .macos => @import("macos.zig"),
 };
 
+pub fn RuntimeSafety(comptime T: type) type {
+    return struct {
+        value: if (std.debug.runtime_safety) T else void,
+
+        pub fn init(value: T) @This() {
+            return .{ .value = if (std.debug.runtime_safety) value else {} };
+        }
+    };
+}
+
 pub const X11VisualType = switch (platform_kind) {
     .x11 => platform.x11.VisualType,
     else => void,
@@ -57,24 +67,6 @@ pub const PanicOptions = struct {
     title: [:0]const u8,
     win32_style: @import("win32").everything.MESSAGEBOX_STYLE = .{ .ICONASTERISK = 1 },
     // TODO: add option/logic to include the stacktrace in the messagebox
-};
-pub const ProcessInitError = error{
-    NSApplicationLoadFailed,
-};
-pub const ProcessInitOptions = struct {};
-pub const ProcessInitCheck = struct {
-    called: if (std.debug.runtime_safety) bool else void = if (std.debug.runtime_safety) false else {},
-    pub fn onProcessInit(state: *ProcessInitCheck) void {
-        if (std.debug.runtime_safety) {
-            std.debug.assert(!state.called);
-            state.called = true;
-        }
-    }
-    pub fn enforce(state: *ProcessInitCheck) void {
-        if (std.debug.runtime_safety) {
-            std.debug.assert(state.called);
-        }
-    }
 };
 
 /// With runtime safety, remembers which OS thread called threadInit with a

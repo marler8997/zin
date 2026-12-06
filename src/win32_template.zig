@@ -2,7 +2,6 @@ pub fn configure(comptime options: common.ConfigureOptions) type {
     return struct {
         pub const win32 = platform.win32;
         pub const panic = platform.panic;
-        pub const processInit = platform.processInit;
         pub const mainLoop = platform.mainLoop;
         pub const quitMainLoop = platform.quitMainLoop;
         pub const PolygonPoint = platform.PolygonPoint;
@@ -44,7 +43,6 @@ pub fn configure(comptime options: common.ConfigureOptions) type {
         };
 
         pub fn threadInit(id: options.ThreadId) ?platform.ThreadInitError {
-            platform.global.process_init_check.enforce();
             const check = &global.thread_init_checks[@backingInt(id)];
             check.onThreadInit(id);
             switch (id) {

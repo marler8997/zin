@@ -1,3 +1,4 @@
+const builtin = @import("builtin");
 const std = @import("std");
 const common = @import("common.zig");
 const c = @import("c");
@@ -6,17 +7,27 @@ const cg = @import("macos/cg.zig");
 
 const log = std.log.scoped(.macos);
 
-extern "c" fn NSApplicationLoad() c_char;
+const external = struct {
+    extern "c" fn NSApplicationLoad() c_char;
+};
 pub extern "c" fn pthread_main_np() c_int;
 
 pub const global = struct {
-    pub var process_init_check: common.ProcessInitCheck = .{};
+    var ns_application_loaded: common.RuntimeSafety(bool) = .init(false);
 };
 
-pub fn processInit(opt: common.ProcessInitOptions) common.ProcessInitError!void {
-    _ = opt;
-    global.process_init_check.onProcessInit();
-    if (0 == NSApplicationLoad()) return error.NSApplicationLoadFailed;
+pub fn NSApplicationLoad() error{NSApplicationLoad}!void {
+    if (std.debug.runtime_safety) std.debug.assert(!global.ns_application_loaded.value);
+    if (0 == external.NSApplicationLoad()) return error.NSApplicationLoad;
+    if (std.debug.runtime_safety) global.ns_application_loaded.value = true;
+}
+
+pub fn enforceNSApplicationLoaded() void {
+    if (std.debug.runtime_safety) {
+        if (!global.ns_application_loaded.value) {
+            if (builtin.mode == .debug) @panic("NSApplicationLoad hasn't been called") else @trap();
+        }
+    }
 }
 
 pub const ThreadInitError = struct {

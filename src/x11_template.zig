@@ -3,7 +3,6 @@ pub fn configure(comptime options: common.ConfigureOptions) type {
         pub const x11 = platform.x11;
         pub const win32 = platform.win32;
         pub const panic = platform.panic;
-        pub const processInit = platform.processInit;
         pub const PolygonPoint = platform.PolygonPoint;
         pub const Connection = platform.Connection;
         pub const ConnectError = platform.ConnectError;
@@ -105,7 +104,6 @@ pub fn configure(comptime options: common.ConfigureOptions) type {
         };
 
         pub fn threadInit(id: options.ThreadId) ?platform.ThreadInitError {
-            platform.global.process_init_check.enforce();
             global.thread_init_checks[@backingInt(id)].onThreadInit(id);
             return null;
         }

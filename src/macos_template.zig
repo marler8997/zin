@@ -1,7 +1,6 @@
 pub fn configure(comptime options: common.ConfigureOptions) type {
     return struct {
         pub const panic = platform.panic;
-        pub const processInit = platform.processInit;
         pub const mainLoop = platform.mainLoop;
         pub const quitMainLoop = platform.quitMainLoop;
         pub const PolygonPoint = platform.PolygonPoint;
@@ -15,7 +14,7 @@ pub fn configure(comptime options: common.ConfigureOptions) type {
         }
 
         pub fn threadInit(id: options.ThreadId) ?platform.ThreadInitError {
-            platform.global.process_init_check.enforce();
+            platform.enforceNSApplicationLoaded();
             if (std.debug.runtime_safety and 0 == platform.pthread_main_np()) std.debug.panic(
                 "threadInit(.{t}) was not called on the main thread, which AppKit requires",
                 .{id},

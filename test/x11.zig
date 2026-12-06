@@ -2027,7 +2027,8 @@ fn expectError(expected: anyerror, actual: anyerror!void) void {
 }
 
 pub fn main(init: std.process.Init.Minimal) void {
-    zin.processInit(.{}) catch |err| std.debug.panic("processInit failed with {t}", .{err});
+    zin.enforceDpiAwareWin32Debug();
+    zin.NSApplicationLoad() catch |e| std.debug.panic("{t}", .{e});
     if (zin.threadInit(.main)) |err| std.debug.panic("{f}", .{err});
     defer zin.threadDeinit(.main);
 
