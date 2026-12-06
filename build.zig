@@ -30,6 +30,10 @@ pub fn build(b: *std.Build) void {
     });
     zin_template_mod.addOptions("build_options", options);
 
+    // declares the per-monitor DPI awareness that processInit requires on windows
+    const win32_manifest = b.path("res/win32dpiaware.manifest");
+    b.addNamedLazyPath("win32_manifest", win32_manifest);
+
     // all targets use win32 at the moment, some types in the common
     // code references win32 types
     if (import_win32) {
@@ -65,7 +69,7 @@ pub fn build(b: *std.Build) void {
     }
 
     const examples = b.step("examples", "Build/install all examples");
-    addExample(b, target, optimize, zin_template_mod, x11, examples, "hello");
+    addExample(b, target, optimize, zin_template_mod, win32_manifest, x11, examples, "hello");
 
     const test_step = b.step("test", "Run all tests");
     {
@@ -78,7 +82,7 @@ pub fn build(b: *std.Build) void {
                 .imports = &.{.{ .name = "zin_template", .module = zin_template_mod }},
             }),
         });
-        if (target.result.ofmt == .coff) t.win32_manifest = b.path("res/win32dpiaware.manifest");
+        if (target.result.ofmt == .coff) t.win32_manifest = win32_manifest;
         test_multi_config.dependOn(&b.addRunArtifact(t).step);
         test_step.dependOn(test_multi_config);
     }
@@ -142,6 +146,7 @@ fn addExample(
     target: std.Build.ResolvedTarget,
     optimize: std.lang.OptimizeMode,
     zin_template_mod: *std.Build.Module,
+    win32_manifest: std.Build.LazyPath,
     x11: bool,
     examples_step: *std.Build.Step,
     name: []const u8,
@@ -162,7 +167,7 @@ fn addExample(
                     .{ .name = "build_options", .module = options.createModule() },
                 },
             }),
-            .win32_manifest = b.path("res/win32dpiaware.manifest"),
+            .win32_manifest = win32_manifest,
         });
         if (target.result.os.tag == .windows) exe.subsystem = .windows;
         exe.root_module.addWin32ResourceFile(.{

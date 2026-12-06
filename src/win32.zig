@@ -31,7 +31,10 @@ pub fn panic(panic_opt: common.PanicOptions) type {
 pub fn processInit(opt: common.ProcessInitOptions) common.ProcessInitError!void {
     _ = opt;
     global.process_init_check.onProcessInit();
+    if (builtin.mode == .debug) enforcePerMonitorDpiAwareness();
+}
 
+fn enforcePerMonitorDpiAwareness() void {
     var awareness: win32.PROCESS_DPI_AWARENESS = undefined;
     {
         const hr = win32.GetProcessDpiAwareness(null, &awareness);
@@ -41,8 +44,12 @@ pub fn processInit(opt: common.ProcessInitOptions) common.ProcessInitError!void 
         );
     }
     switch (awareness) {
-        .DPI_UNAWARE => return error.Win32NoDpiAwareness,
-        .SYSTEM_DPI_AWARE => return error.Win32OnlySystemDpiAwareness,
+        .DPI_UNAWARE, .SYSTEM_DPI_AWARE => std.debug.panic(
+            "zin requires per-monitor DPI awareness but the process is {t}, " ++
+                "make sure you set win32_manifest in your exe and that it contains " ++
+                "PerMonitorV2, see res/win32dpiaware.manifest",
+            .{awareness},
+        ),
         .PER_MONITOR_DPI_AWARE => {},
     }
 }

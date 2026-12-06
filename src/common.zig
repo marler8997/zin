@@ -60,8 +60,6 @@ pub const PanicOptions = struct {
 };
 pub const ProcessInitError = error{
     NSApplicationLoadFailed,
-    Win32NoDpiAwareness,
-    Win32OnlySystemDpiAwareness,
 };
 pub const ProcessInitOptions = struct {};
 pub const ProcessInitCheck = struct {
